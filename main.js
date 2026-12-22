@@ -27,7 +27,7 @@ __export(main_exports, {
   default: () => MindMapPlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian = require("obsidian");
+var import_obsidian6 = require("obsidian");
 
 // src/shared/types.ts
 var VIEW_TYPE_MIND_MAP = "obsimap-view";
@@ -52,467 +52,637 @@ var DEFAULT_SETTINGS = {
   showHoverPreview: true,
   maxNodeLength: 20,
   nodeStyle: "pill",
-  layoutMode: "outline"
+  layoutMode: "outline",
+  opmlImportCreateNotes: false,
+  opmlImportSubfolder: "OPML Import"
 };
 
-// src/core/main.ts
-function collectVaultFolders(root) {
-  const folders = [];
-  const walk = (folder) => {
-    folders.push(folder);
-    for (const child of folder.children) {
-      if (child instanceof import_obsidian.TFolder)
-        walk(child);
+// src/core/tree.ts
+function createNodeId() {
+  return `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+}
+function findNodeById(node, id) {
+  if (node.id === id) return node;
+  for (const child of node.children) {
+    const found = findNodeById(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+function findParentNode(node, childId) {
+  for (const child of node.children) {
+    if (child.id === childId) return node;
+    const parent = findParentNode(child, childId);
+    if (parent) return parent;
+  }
+  return null;
+}
+function walkTree(node, visit) {
+  visit(node);
+  for (const child of node.children) walkTree(child, visit);
+}
+function topLevelSelection(root, ids) {
+  const wanted = new Set(ids);
+  const result = [];
+  const visit = (parent) => {
+    for (const node of parent.children) {
+      if (wanted.has(node.id)) result.push({ node, parent });
+      else visit(node);
     }
   };
-  walk(root);
-  return folders;
+  visit(root);
+  return result;
 }
-function parseMindMapJson(json) {
-  try {
-    const parsed = JSON.parse(json);
-    if (parsed && typeof parsed === "object" && "root" in parsed) {
-      return parsed;
+function groupByParent(placed) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const { node, parent } of placed) {
+    const group = groups.get(parent);
+    if (group) group.push(node);
+    else groups.set(parent, [node]);
+  }
+  return groups;
+}
+function sideOf(node) {
+  return node.side === "left" ? "left" : "right";
+}
+function columnOf(root, parent, node, radial) {
+  if (!radial || parent !== root) return parent.children;
+  return parent.children.filter((c) => sideOf(c) === sideOf(node));
+}
+function pickBalancedSide(rootChildren) {
+  let left = 0;
+  let right = 0;
+  for (const child of rootChildren) {
+    if (child.side === "left") left++;
+    else right++;
+  }
+  return left < right ? "left" : "right";
+}
+function ensureRootChildSides(root) {
+  for (const child of root.children) {
+    if (child.side !== "left" && child.side !== "right") {
+      child.side = pickBalancedSide(root.children.filter((c) => c.side === "left" || c.side === "right"));
     }
-    return null;
-  } catch (e) {
-    return null;
   }
 }
-function collectMarkdownFilesInFolder(folder) {
-  const files = [];
-  const walk = (dir) => {
-    for (const child of dir.children) {
-      if (child instanceof import_obsidian.TFile && child.extension === "md")
-        files.push(child);
-      else if (child instanceof import_obsidian.TFolder)
-        walk(child);
+function reorderNodes(root, ids, direction, radial) {
+  let changed = false;
+  for (const [parent, nodes] of groupByParent(topLevelSelection(root, ids))) {
+    const moving = new Set(nodes);
+    const ordered = direction === -1 ? nodes : nodes.slice().reverse();
+    for (const node of ordered) {
+      const column = columnOf(root, parent, node, radial);
+      const neighbor = column[column.indexOf(node) + direction];
+      if (!neighbor || moving.has(neighbor)) continue;
+      const from = parent.children.indexOf(node);
+      const to = parent.children.indexOf(neighbor);
+      parent.children[from] = neighbor;
+      parent.children[to] = node;
+      changed = true;
     }
-  };
-  walk(folder);
-  return files;
+  }
+  return changed;
 }
-var MindMapPlugin = class extends import_obsidian.Plugin {
-  constructor() {
-    super(...arguments);
-    this.isInternalRenaming = false;
-    /** Paths of .mindmap files, kept in sync via vault events and layout-ready scan. */
-    this.mindmapPaths = /* @__PURE__ */ new Set();
+function promoteNodes(root, ids) {
+  let changed = false;
+  for (const [parent, nodes] of groupByParent(topLevelSelection(root, ids))) {
+    if (parent === root) continue;
+    const grandParent = findParentNode(root, parent.id);
+    if (!grandParent) continue;
+    parent.children = parent.children.filter((c) => !nodes.includes(c));
+    for (const node of nodes) {
+      node.parent = grandParent.id;
+      if (grandParent === root && parent.side) node.side = parent.side;
+      else delete node.side;
+    }
+    grandParent.children.splice(grandParent.children.indexOf(parent) + 1, 0, ...nodes);
+    changed = true;
   }
-  async onload() {
-    await this.loadSettings();
-    this.registerView(
-      VIEW_TYPE_MIND_MAP,
-      (leaf) => new MindMapView(leaf, this)
-    );
-    this.registerExtensions(["mindmap"], VIEW_TYPE_MIND_MAP);
-    this.addRibbonIcon("network", "Open mind map", () => {
-      void this.activateView();
-    });
-    this.addSettingTab(new MindMapSettingTab(this.app, this));
-    this.addCommand({
-      id: "import-markdown",
-      name: "Import current note",
-      callback: () => {
-        const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_MIND_MAP);
-        const view = leaves.length > 0 ? leaves[0].view : null;
-        if (view instanceof MindMapView) {
-          void view.importMarkdown();
-        } else {
-          void this.activateView().then(() => {
-            const newLeaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_MIND_MAP);
-            const newView = newLeaves.length > 0 ? newLeaves[0].view : null;
-            if (newView instanceof MindMapView)
-              void newView.importMarkdown();
-          });
-        }
+  return changed;
+}
+function moveToOtherSide(root, ids, referenceId) {
+  const reference = root.children.find((c) => c.id === referenceId);
+  if (!reference) return false;
+  const side = sideOf(reference) === "left" ? "right" : "left";
+  let changed = false;
+  for (const { node, parent } of topLevelSelection(root, ids)) {
+    if (parent !== root || sideOf(node) === side) continue;
+    node.side = side;
+    changed = true;
+  }
+  return changed;
+}
+function demoteNodes(root, ids, radial) {
+  let changed = false;
+  for (const [parent, nodes] of groupByParent(topLevelSelection(root, ids))) {
+    const column = columnOf(root, parent, nodes[0], radial);
+    const target = column[column.indexOf(nodes[0]) - 1];
+    if (!target) continue;
+    parent.children = parent.children.filter((c) => !nodes.includes(c));
+    for (const node of nodes) {
+      node.parent = target.id;
+      delete node.side;
+      target.children.push(node);
+    }
+    target.collapsed = false;
+    changed = true;
+  }
+  return changed;
+}
+function removeNodes(root, ids) {
+  const placed = topLevelSelection(root, ids);
+  if (placed.length === 0) return null;
+  for (const { node, parent } of placed) {
+    parent.children = parent.children.filter((c) => c !== node);
+  }
+  return placed[placed.length - 1].parent.id;
+}
+function moveNodes(root, ids, targetId, mode, options) {
+  var _a;
+  const placed = topLevelSelection(root, ids);
+  const target = findNodeById(root, targetId);
+  if (placed.length === 0 || !target) return false;
+  if (placed.some(({ node }) => findNodeById(node, targetId) !== null)) return false;
+  const newParent = mode === "child" ? target : findParentNode(root, targetId);
+  if (!newParent) return false;
+  for (const { node, parent } of placed) {
+    parent.children = parent.children.filter((c) => c !== node);
+  }
+  const nodes = placed.map((p) => p.node);
+  for (const node of nodes) {
+    node.parent = newParent.id;
+    delete node.side;
+  }
+  if (mode === "child") {
+    for (const node of nodes) {
+      if (newParent === root && options.radial) {
+        node.side = (_a = options.rootSide) != null ? _a : pickBalancedSide(newParent.children);
       }
-    });
-    this.registerEvent(
-      this.app.vault.on("rename", (file, oldPath) => {
-        if (this.isInternalRenaming)
-          return;
-        if (file instanceof import_obsidian.TFile && (file.extension === "md" || file.extension === "mindmap")) {
-          void this.handleFileRename(file, oldPath);
-        }
-      })
-    );
-    this.registerEvent(
-      this.app.workspace.on("active-leaf-change", (leaf) => {
-        if (leaf && leaf.view instanceof MindMapView) {
-          leaf.view.focusContainer();
-        }
-      })
-    );
-    this.registerEvent(
-      this.app.vault.on("create", (file) => {
-        if (file instanceof import_obsidian.TFile && file.extension === "mindmap") {
-          this.mindmapPaths.add(file.path);
-        }
-      })
-    );
-    this.registerEvent(
-      this.app.vault.on("delete", (file) => {
-        if (file instanceof import_obsidian.TFile && file.extension === "mindmap") {
-          this.mindmapPaths.delete(file.path);
-        }
-      })
-    );
-    this.registerEvent(
-      this.app.vault.on("rename", (file, oldPath) => {
-        if (file instanceof import_obsidian.TFile && file.extension === "mindmap") {
-          this.mindmapPaths.delete(oldPath);
-          this.mindmapPaths.add(file.path);
-        }
-      })
-    );
-    this.app.workspace.onLayoutReady(() => {
-      void this.refreshMindmapPaths();
-    });
-  }
-  /** Discover .mindmap paths via adapter listing (no vault.getFiles). */
-  async refreshMindmapPaths() {
-    const found = /* @__PURE__ */ new Set();
-    await this.listMindmapPathsInDir(this.app.vault.getRoot().path, found);
-    this.mindmapPaths = found;
-  }
-  async listMindmapPathsInDir(dir, found) {
-    let listed;
-    try {
-      listed = await this.app.vault.adapter.list(dir);
-    } catch (e) {
-      return;
+      newParent.children.push(node);
     }
-    for (const filePath of listed.files) {
-      if (filePath.endsWith(".mindmap")) {
-        found.add(filePath);
-      }
+    newParent.collapsed = false;
+  } else {
+    if (newParent === root && options.radial) {
+      for (const node of nodes) node.side = sideOf(target);
     }
-    for (const folderPath of listed.folders) {
-      await this.listMindmapPathsInDir(folderPath, found);
-    }
+    const index = newParent.children.indexOf(target) + (mode === "above" ? 0 : 1);
+    newParent.children.splice(index, 0, ...nodes);
   }
-  async loadSettings() {
-    const data = await this.loadData();
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, data != null ? data : {});
-    if (data == null ? void 0 : data.hotkeys) {
-      this.settings.hotkeys = Object.assign({}, DEFAULT_SETTINGS.hotkeys, data.hotkeys);
-    }
-    if (this.settings.layoutMode !== "radial" && this.settings.layoutMode !== "outline") {
-      this.settings.layoutMode = "outline";
-    }
-  }
-  async saveSettings() {
-    await this.saveData(this.settings);
-  }
-  async handleFileRename(file, oldPath) {
-    const oldFileObj = this.getOldFileData(oldPath);
-    const newName = file.basename;
-    const oldName = oldFileObj.basename;
-    if (oldName === newName)
-      return;
-    for (const path of this.mindmapPaths) {
-      const mmFile = this.app.vault.getAbstractFileByPath(path);
-      if (!(mmFile instanceof import_obsidian.TFile))
-        continue;
-      let content = await this.app.vault.read(mmFile);
-      const oldLinkRegex = new RegExp(`\\[\\[${this.escapeRegExp(oldName)}(\\|[^\\]]+)?\\]\\]`, "g");
-      if (content.match(oldLinkRegex)) {
-        const updatedContent = content.replace(oldLinkRegex, (match, alias) => {
-          return alias ? `[[${newName}${alias}]]` : `[[${newName}]]`;
-        });
-        await this.app.vault.modify(mmFile, updatedContent);
-        const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_MIND_MAP);
-        for (const leaf of leaves) {
-          const view = leaf.view;
-          if (view instanceof MindMapView && view.file && view.file.path === mmFile.path) {
-            if (view.render)
-              view.render();
-          }
-        }
-      }
-    }
-  }
-  getOldFileData(oldPath) {
-    const lastSlash = oldPath.lastIndexOf("/");
-    const fileName = lastSlash === -1 ? oldPath : oldPath.substring(lastSlash + 1);
-    const lastDot = fileName.lastIndexOf(".");
-    if (lastDot === -1)
-      return { basename: fileName, extension: "" };
-    return {
-      basename: fileName.substring(0, lastDot),
-      extension: fileName.substring(lastDot + 1)
-    };
-  }
-  escapeRegExp(string) {
-    return string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  }
-  async activateView() {
-    const { workspace } = this.app;
-    const folder = this.settings.exportFolder || "";
-    await this.ensureFolderExists(folder);
-    let fileName = "Untitled.mindmap";
-    let path = folder ? `${folder}/${fileName}` : fileName;
-    let counter = 1;
-    while (this.app.vault.getAbstractFileByPath(path)) {
-      fileName = `Untitled (${counter}).mindmap`;
-      path = folder ? `${folder}/${fileName}` : fileName;
-      counter++;
-    }
-    const emptyData = {
-      root: { id: "root", text: "Central idea", children: [] }
-    };
-    const content = `---
+  return true;
+}
+
+// src/core/format.ts
+function createEmptyMindMap() {
+  return { root: { id: "root", text: "Central idea", children: [] } };
+}
+function mindMapToJson(data, indent) {
+  return JSON.stringify(
+    data,
+    function(key, value) {
+      const isPosition = (key === "x" || key === "y") && typeof value === "number";
+      return isPosition ? void 0 : value;
+    },
+    indent
+  );
+}
+function serializeMindMap(data) {
+  return `---
 type: mindmap
 ---
 
 \`\`\`json
-${JSON.stringify(emptyData, null, 2)}
+${mindMapToJson(data, 2)}
 \`\`\``;
-    try {
-      const file = await this.app.vault.create(path, content);
-      const leaf = workspace.getLeaf("tab");
-      await leaf.openFile(file);
-    } catch (e) {
-      new import_obsidian.Notice(`Error creating mind map: ${e.message}`);
-    }
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function normalizeNode(value, parentId, usedIds) {
+  var _a;
+  if (!isRecord(value)) return null;
+  const rawChildren = (_a = value.children) != null ? _a : [];
+  if (!Array.isArray(rawChildren)) return null;
+  let id = parentId === null ? "root" : typeof value.id === "string" && value.id ? value.id : createNodeId();
+  while (usedIds.has(id)) id = createNodeId();
+  usedIds.add(id);
+  const children = [];
+  for (const rawChild of rawChildren) {
+    const child = normalizeNode(rawChild, id, usedIds);
+    if (!child) return null;
+    children.push(child);
   }
-  async ensureFolderExists(folderPath) {
-    if (!folderPath)
+  const text = typeof value.text === "string" ? value.text : typeof value.text === "number" ? String(value.text) : "";
+  const node = { ...value, id, text, children };
+  if (parentId !== null) node.parent = parentId;
+  return node;
+}
+function parseMindMapJson(json) {
+  try {
+    const parsed = JSON.parse(json);
+    if (!isRecord(parsed)) return null;
+    const root = normalizeNode(parsed.root, null, /* @__PURE__ */ new Set());
+    return root ? { ...parsed, root } : null;
+  } catch (e) {
+    return null;
+  }
+}
+function parseMindMapFile(data) {
+  if (data.trim() === "") return createEmptyMindMap();
+  const match = data.match(/```json[ \t]*\r?\n([\s\S]*?)\r?\n```/);
+  return match ? parseMindMapJson(match[1]) : null;
+}
+
+// src/core/links.ts
+var WIKI_LINK = /\[\[([^\]|#]+)(#[^\]|]*)?(?:\|([^\]]+))?\]\]/;
+function parseWikiLink(text) {
+  var _a, _b;
+  const match = text.match(WIKI_LINK);
+  if (!match) return null;
+  return { path: match[1].trim(), subpath: (_a = match[2]) != null ? _a : "", alias: (_b = match[3]) != null ? _b : null };
+}
+function linkDisplayText(text) {
+  return text.replace(new RegExp(WIKI_LINK.source, "g"), (_m, path, subpath, alias) => {
+    var _a;
+    if (alias) return alias;
+    const name = ((_a = path.trim().split("/").pop()) != null ? _a : path).replace(/\.md$/i, "");
+    return subpath && subpath.length > 1 ? `${name} \u203A ${subpath.slice(1).replace(/#/g, " \u203A ")}` : name;
+  });
+}
+function rewriteWikiLinks(text, replace) {
+  return text.replace(new RegExp(WIKI_LINK.source, "g"), (match, path, subpath, alias) => {
+    const renamed = replace(path.trim());
+    if (renamed === null) return match;
+    return `[[${renamed}${subpath != null ? subpath : ""}${alias ? `|${alias}` : ""}]]`;
+  });
+}
+function comparable(path) {
+  return path.replace(/^\//, "").replace(/\.md$/i, "").toLowerCase();
+}
+function renamedLinkPath(linkPath, oldPath, newPath, newLinkText, resolve) {
+  const link = comparable(linkPath);
+  const old = comparable(oldPath);
+  if (link !== old && !old.endsWith(`/${link}`)) return null;
+  const resolved = resolve(linkPath);
+  if (resolved === newPath) {
+    const bareNew = newPath.replace(/\.md$/i, "");
+    const bareLink = linkPath.replace(/^\//, "").replace(/\.md$/i, "");
+    return bareNew === bareLink || bareNew.endsWith(`/${bareLink}`) ? null : newLinkText;
+  }
+  if (resolved !== null && !link.includes("/")) return null;
+  return newLinkText;
+}
+function sanitizeFileName(text, fallback = "Untitled") {
+  var _a;
+  const link = parseWikiLink(text);
+  const plain = link ? text.replace(WIKI_LINK, (_a = link.alias) != null ? _a : link.path) : text;
+  const cleaned = plain.replace(/[/\\?%*:|"<>#^[\]\r\n\t]/g, "-").replace(/^\.+/, "").trim();
+  return Array.from(cleaned).slice(0, 80).join("").trim() || fallback;
+}
+
+// src/core/markdown.ts
+var INDENT = "    ";
+var FENCE = /^\s*(```|~~~)/;
+function stripFrontmatter(content) {
+  return content.replace(/^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/, "");
+}
+function markdownToMindMap(content, title) {
+  const root = { id: "root", text: title, children: [] };
+  const stack = [{ node: root, level: -1 }];
+  let headingLevel = 0;
+  let fence = null;
+  for (const line of stripFrontmatter(content).split(/\r?\n/)) {
+    const fenceMatch = line.match(FENCE);
+    if (fenceMatch) {
+      if (fence === null) fence = fenceMatch[1];
+      else if (fence === fenceMatch[1]) fence = null;
+      continue;
+    }
+    if (fence !== null) continue;
+    let level;
+    let text;
+    const heading = line.match(/^(#{1,6})\s+(.*)/);
+    const item = heading ? null : line.match(/^(\s*)(?:[-*+]|\d+[.)])\s+(.*)/);
+    if (heading) {
+      level = heading[1].length;
+      text = heading[2].trim();
+      headingLevel = level;
+    } else if (item) {
+      level = headingLevel + item[1].replace(/\t/g, "  ").length + 1;
+      text = item[2].trim();
+    } else {
+      continue;
+    }
+    if (!text) continue;
+    while (stack.length > 1 && stack[stack.length - 1].level >= level) stack.pop();
+    const parent = stack[stack.length - 1].node;
+    const node = { id: createNodeId(), text, children: [], parent: parent.id };
+    parent.children.push(node);
+    stack.push({ node, level });
+  }
+  return root;
+}
+function mindMapToOutline(root) {
+  const render = (node, level) => `${INDENT.repeat(level)}- ${node.text}
+` + node.children.map((c) => render(c, level + 1)).join("");
+  return root.children.map((c) => render(c, 0)).join("");
+}
+function embedNoteContent(content, indent) {
+  let inFence = false;
+  return content.split(/\r?\n/).map((line) => {
+    if (FENCE.test(line)) inFence = !inFence;
+    const heading = inFence ? null : line.match(/^\s*#{1,6}\s+(.*)/);
+    return heading ? `${indent}**\u25C8 ${heading[1].trim()}**` : `${indent}${line}`;
+  }).join("\n");
+}
+async function mindMapToFullNote(root, readLinkedNote) {
+  const render = async (node, level) => {
+    const indent = INDENT.repeat(level);
+    let markdown = `${indent}- **${node.text}**
+`;
+    const link = parseWikiLink(node.text);
+    const content = link ? await readLinkedNote(link.path) : null;
+    if (content !== null) markdown += `${embedNoteContent(content, indent + INDENT)}
+`;
+    for (const child of node.children) markdown += await render(child, level + 1);
+    return markdown;
+  };
+  return render(root, 0);
+}
+
+// src/core/opml-files.ts
+var import_obsidian2 = require("obsidian");
+
+// src/core/opml.ts
+function escapeXml(text, preserveNewlines = false) {
+  return text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;").replace(/\t/g, preserveNewlines ? "&#9;" : " ").replace(/\n/g, preserveNewlines ? "&#10;" : " ");
+}
+function noteToPlainText(content) {
+  const symbols = ["\u25A0 ", "\u25B6 ", "\u25CB "];
+  return content.replace(/\r\n?/g, "\n").replace(/\[ \]/g, "\u2610").replace(/\[[xX]\]/g, "\u2611").replace(/^([ \t]*[-*+][ \t]+)?(#{1,6})[ \t]+(.*)$/gm, (_m, bullet, marks, text) => {
+    var _a;
+    const level = marks.length;
+    return `${bullet != null ? bullet : ""}${"  ".repeat(level - 1)}${(_a = symbols[level - 1]) != null ? _a : "\xB7 "}${text}`;
+  }).replace(/^([ \t]*)[-*+][ \t]+/gm, "$1\u2022 ").replace(/\*\*([^*\n]+)\*\*/g, "$1").replace(/(^|[^\w])__([^_\n]+)__(?!\w)/gm, "$1$2").replace(/\*([^*\n]+)\*/g, "$1").replace(/(^|[^\w])_([^_\n]+)_(?!\w)/gm, "$1$2").replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, target, alias) => alias != null ? alias : target).replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1").replace(/`([^`\n]+)`/g, "$1").trim();
+}
+async function mindMapToOpml(root, readLinkedNote) {
+  const render = async (node, level) => {
+    const indent = "  ".repeat(level);
+    const link = parseWikiLink(node.text);
+    const content = link ? await readLinkedNote(link.path) : null;
+    const note = content ? escapeXml(noteToPlainText(content), true) : "";
+    const open = `${indent}<outline text="${escapeXml(node.text)}"${note ? ` _note="${note}" note="${note}"` : ""}`;
+    if (node.children.length === 0) return `${open}/>
+`;
+    let xml = `${open}>
+`;
+    for (const child of node.children) xml += await render(child, level + 1);
+    return `${xml}${indent}</outline>
+`;
+  };
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+  <head>
+    <title>${escapeXml(root.text)}</title>
+  </head>
+  <body>
+` + await render(root, 2) + `  </body>
+</opml>`;
+}
+function parseOpml(content) {
+  const xml = new DOMParser().parseFromString(content, "text/xml");
+  if (xml.querySelector("parsererror")) throw new Error("the file is not valid XML");
+  const read = (element) => ({
+    title: element.getAttribute("text") || element.getAttribute("title") || "",
+    note: (element.getAttribute("_note") || element.getAttribute("note") || "").trim(),
+    children: Array.from(element.children).filter((c) => c.tagName.toLowerCase() === "outline").map(read)
+  });
+  const outlines = Array.from(xml.querySelectorAll("body > outline")).map(read);
+  if (outlines.length === 0) throw new Error("it contains no outline");
+  return outlines;
+}
+async function opmlToMindMap(outlines, title, createNote) {
+  const build = async (outline, parentId) => {
+    const text = createNote && outline.note ? await createNote(outline.title, outline.note) : outline.title;
+    const node = { id: parentId === null ? "root" : createNodeId(), text, children: [] };
+    if (parentId !== null) node.parent = parentId;
+    for (const child of outline.children) node.children.push(await build(child, node.id));
+    return node;
+  };
+  if (outlines.length === 1) return build(outlines[0], null);
+  return build({ title, note: "", children: outlines }, null);
+}
+
+// src/core/vault-files.ts
+var import_obsidian = require("obsidian");
+function walkFolder(folder, visit) {
+  visit(folder);
+  for (const child of folder.children) {
+    if (child instanceof import_obsidian.TFolder) walkFolder(child, visit);
+    else if (child instanceof import_obsidian.TFile) visit(child);
+  }
+}
+function collectFolders(app) {
+  const folders = [];
+  walkFolder(app.vault.getRoot(), (item) => {
+    if (item instanceof import_obsidian.TFolder) folders.push(item);
+  });
+  return folders;
+}
+function collectFiles(app, extension) {
+  const files = [];
+  walkFolder(app.vault.getRoot(), (item) => {
+    if (item instanceof import_obsidian.TFile && item.extension === extension) files.push(item);
+  });
+  return files;
+}
+function cleanFolderPath(folder) {
+  const path = (0, import_obsidian.normalizePath)(folder.trim());
+  return path === "/" || path === "." ? "" : path;
+}
+function joinPath(folder, name) {
+  const base = cleanFolderPath(folder);
+  return base ? `${base}/${name}` : name;
+}
+async function ensureFolder(app, folder) {
+  let current = "";
+  for (const part of cleanFolderPath(folder).split("/").filter(Boolean)) {
+    current = current ? `${current}/${part}` : part;
+    if (!await app.vault.adapter.exists(current)) await app.vault.createFolder(current);
+  }
+}
+async function createUniqueFile(app, folder, baseName, extension, content) {
+  await ensureFolder(app, folder);
+  let path = joinPath(folder, `${baseName}.${extension}`);
+  for (let i = 1; await app.vault.adapter.exists(path); i++) {
+    path = joinPath(folder, `${baseName} (${i}).${extension}`);
+  }
+  return app.vault.create(path, content);
+}
+function linkedNoteReader(app, sourcePath, stripMetadata) {
+  return async (linkPath) => {
+    const file = app.metadataCache.getFirstLinkpathDest(linkPath, sourcePath);
+    if (!file || file.extension !== "md") return null;
+    const content = await app.vault.cachedRead(file);
+    return stripMetadata ? stripFrontmatter(content) : content;
+  };
+}
+function errorMessage(error) {
+  return error instanceof Error ? error.message : typeof error === "string" ? error : "unknown error";
+}
+
+// src/core/opml-files.ts
+function pickOpmlFile(onPick) {
+  const input = createEl("input", { type: "file", attr: { accept: ".opml" } });
+  input.addEventListener("change", () => {
+    var _a;
+    const file = (_a = input.files) == null ? void 0 : _a[0];
+    if (file) void file.text().then((content) => onPick(file.name, content));
+  });
+  input.click();
+}
+async function importOpml(app, settings, fileName, content) {
+  try {
+    const outlines = parseOpml(content);
+    const title = fileName.replace(/\.opml$/i, "");
+    const subfolder = settings.opmlImportSubfolder.trim() || "OPML Import";
+    const folder = joinPath(settings.exportFolder, `${subfolder}/${sanitizeFileName(title)}`);
+    let notesCreated = 0;
+    const createNote = async (noteTitle, body) => {
+      const name = sanitizeFileName(noteTitle);
+      const file = await createUniqueFile(app, folder, name, "md", body);
+      notesCreated++;
+      const alias = noteTitle.trim();
+      const link = app.metadataCache.fileToLinktext(file, "", true);
+      const needsAlias = alias && alias !== link && !/[[\]|\r\n]/.test(alias);
+      return needsAlias ? `[[${link}|${alias}]]` : `[[${link}]]`;
+    };
+    const root = await opmlToMindMap(outlines, title, settings.opmlImportCreateNotes ? createNote : null);
+    new import_obsidian2.Notice(
+      settings.opmlImportCreateNotes ? `Imported ${fileName}: ${notesCreated} note(s) in ${folder}` : `Imported ${fileName} (structure only)`
+    );
+    return root;
+  } catch (error) {
+    new import_obsidian2.Notice(`Could not import ${fileName}: ${errorMessage(error)}`);
+    return null;
+  }
+}
+async function exportOpml(app, settings, root, sourcePath) {
+  try {
+    const xml = await mindMapToOpml(root, linkedNoteReader(app, sourcePath, settings.stripMetadata));
+    const name = sanitizeFileName(root.text);
+    if (import_obsidian2.Platform.isMobile) {
+      const file = await createUniqueFile(app, settings.exportFolder, name, "opml", xml);
+      new import_obsidian2.Notice(`OPML exported: ${file.path}`);
       return;
-    const parts = folderPath.split("/");
-    let currentPath = "";
-    for (const part of parts) {
-      currentPath = currentPath ? `${currentPath}/${part}` : part;
-      const folder = this.app.vault.getAbstractFileByPath(currentPath);
-      if (!folder) {
-        await this.app.vault.createFolder(currentPath);
-      }
     }
+    const url = URL.createObjectURL(new Blob([xml], { type: "text/xml" }));
+    const link = createEl("a", { href: url, attr: { download: `${name}.opml` } });
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1e4);
+    new import_obsidian2.Notice("Exporting OPML...");
+  } catch (error) {
+    new import_obsidian2.Notice(`Failed to export OPML: ${errorMessage(error)}`);
+  }
+}
+
+// src/core/settings-tab.ts
+var import_obsidian4 = require("obsidian");
+
+// src/core/hotkeys.ts
+function mainKey(e) {
+  if (e.key === " ") return "Space";
+  if (e.key.length === 1 && e.key.charCodeAt(0) > 127) {
+    const letter = e.code.match(/^Key([A-Z])$/);
+    if (letter) return letter[1];
+  }
+  return e.key.length === 1 ? e.key.toUpperCase() : e.key;
+}
+function modifiersOf(e) {
+  const modifiers = [];
+  if (e.ctrlKey || e.metaKey) modifiers.push("Ctrl");
+  if (e.shiftKey) modifiers.push("Shift");
+  if (e.altKey) modifiers.push("Alt");
+  return modifiers;
+}
+function hotkeyFromEvent(e) {
+  return [...modifiersOf(e), mainKey(e)].join("+");
+}
+function matchesHotkey(e, hotkey) {
+  if (!hotkey) return false;
+  const cut = hotkey.lastIndexOf("+", hotkey.length - 2);
+  const wantedKey = hotkey.slice(cut + 1);
+  const wantedModifiers = cut > 0 ? hotkey.slice(0, cut).split("+") : [];
+  const modifiers = modifiersOf(e);
+  return wantedKey.toLowerCase() === mainKey(e).toLowerCase() && wantedModifiers.length === modifiers.length && wantedModifiers.every((m) => modifiers.includes(m));
+}
+
+// src/core/modals.ts
+var import_obsidian3 = require("obsidian");
+var FolderSuggestModal = class extends import_obsidian3.FuzzySuggestModal {
+  constructor(app, onSelect) {
+    super(app);
+    this.onSelect = onSelect;
+    this.folders = collectFolders(app);
+  }
+  getItems() {
+    return this.folders;
+  }
+  getItemText(item) {
+    return item.path;
+  }
+  onChooseItem(item) {
+    this.onSelect(item);
   }
 };
-var _MindMapSettingTab = class extends import_obsidian.PluginSettingTab {
-  constructor(app, plugin) {
-    super(app, plugin);
-    this.plugin = plugin;
+var NoteSuggestModal = class extends import_obsidian3.FuzzySuggestModal {
+  constructor(app, onSelect) {
+    super(app);
+    this.onSelect = onSelect;
+    this.files = collectFiles(app, "md");
   }
-  display() {
-    const { containerEl } = this;
-    containerEl.empty();
-    this.buildExportFolderSetting(new import_obsidian.Setting(containerEl));
-    this.buildThemeSetting(new import_obsidian.Setting(containerEl));
-    this.buildLayoutModeSetting(new import_obsidian.Setting(containerEl));
-    new import_obsidian.Setting(containerEl).setName("Strip metadata from full note").setDesc("Automatically remove YAML frontmatter/properties when exporting content.").addToggle(
-      (toggle) => toggle.setValue(this.plugin.settings.stripMetadata).onChange((value) => {
-        this.plugin.settings.stripMetadata = value;
-        void this.plugin.saveSettings();
-      })
-    );
-    new import_obsidian.Setting(containerEl).setName("Show hover preview").setDesc("Show the full node text when hovering over truncated nodes.").addToggle(
-      (toggle) => toggle.setValue(this.plugin.settings.showHoverPreview).onChange((value) => {
-        this.plugin.settings.showHoverPreview = value;
-        void this.plugin.saveSettings();
-      })
-    );
-    this.buildMaxNodeLengthSetting(new import_obsidian.Setting(containerEl));
-    new import_obsidian.Setting(containerEl).setName("Node operations").setHeading();
-    const opsSection = containerEl.createDiv();
-    for (const [name, key] of _MindMapSettingTab.OPS_HOTKEYS) {
-      this.buildHotkeySetting(new import_obsidian.Setting(opsSection), name, key);
-    }
-    this.buildNodeStyleSetting(new import_obsidian.Setting(containerEl));
-    new import_obsidian.Setting(containerEl).setName("Navigation and movement").setHeading();
-    containerEl.createEl("p", { text: "Configure how you navigate and move nodes.", cls: "setting-item-description" });
-    const moveSection = containerEl.createDiv();
-    new import_obsidian.Setting(moveSection).setName("Multi-node selection").setDesc("Modifier key to select multiple nodes during navigation.").addText((text) => text.setDisabled(true).setValue("Cmd / Ctrl (fixed)"));
-    for (const [name, key] of _MindMapSettingTab.MOVE_HOTKEYS) {
-      this.buildHotkeySetting(new import_obsidian.Setting(moveSection), name, key);
-    }
-    new import_obsidian.Setting(containerEl).setName("Support").setHeading();
-    const supportDiv = containerEl.createDiv();
-    supportDiv.createEl("p", { text: "If you find this plugin helpful, please consider supporting the development!" });
-    const coffeeBtn = supportDiv.createEl("a", { href: "https://www.buymeacoffee.com/creative781", cls: "obsimap-support-coffee" });
-    coffeeBtn.createEl("img", {
-      attr: {
-        src: "https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png",
-        alt: "Buy Me A Coffee"
-      }
-    });
-    const socialDiv = supportDiv.createDiv({ cls: "obsimap-social-links" });
-    socialDiv.createEl("a", {
-      href: "https://www.youtube.com/@creative781",
-      text: "\u{1F4FA} YouTube channel",
-      cls: "obsimap-social-link"
-    });
-    socialDiv.createEl("a", {
-      href: "https://creative781.cafe24.com/",
-      text: "\u{1F3E0} official blog",
-      cls: "obsimap-social-link"
-    });
+  getItems() {
+    return this.files;
   }
-  buildExportFolderSetting(setting) {
-    let textComp;
-    setting.setName("Export folder").setDesc("Default folder for exported files and new notes.").addText((text) => {
-      textComp = text;
-      text.setPlaceholder("Example: mind-maps/exports").setValue(this.plugin.settings.exportFolder).onChange((value) => {
-        this.plugin.settings.exportFolder = value;
-        void this.plugin.saveSettings();
-      });
-    }).addButton(
-      (btn) => btn.setButtonText("Select folder").onClick(() => {
-        new FolderSuggestModal(this.app, (folder) => {
-          this.plugin.settings.exportFolder = folder.path;
-          void this.plugin.saveSettings();
-          textComp.setValue(folder.path);
-        }).open();
-      })
-    );
+  getItemText(file) {
+    return file.path;
   }
-  buildThemeSetting(setting) {
-    setting.setName("Theme").setDesc("Select a color theme for your mindmap nodes.").addDropdown(
-      (dropdown) => dropdown.addOption("default", "Default Obsidian").addOption("vibrant", "Vibrant colors").addOption("contrast", "High contrast").setValue(this.plugin.settings.theme).onChange((value) => {
-        this.plugin.settings.theme = value;
-        void this.plugin.saveSettings();
-        const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_MIND_MAP);
-        const view = leaves.length > 0 ? leaves[0].view : null;
-        if (view instanceof MindMapView)
-          view.updateTheme(this.plugin.settings.theme);
-      })
-    );
+  onChooseItem(file) {
+    this.onSelect(file);
   }
-  buildLayoutModeSetting(setting) {
-    setting.setName("Mind map layout").setDesc(
-      "Outline grows to the right like a list. Radial places root topics on both left and right (auto-balanced)."
-    ).addDropdown(
-      (dropdown) => {
-        var _a;
-        return dropdown.addOption("outline", "Outline (list)").addOption("radial", "Radial (balanced)").setValue((_a = this.plugin.settings.layoutMode) != null ? _a : "outline").onChange((value) => {
-          this.plugin.settings.layoutMode = value === "radial" ? "radial" : "outline";
-          void this.plugin.saveSettings();
-          this.app.workspace.getLeavesOfType(VIEW_TYPE_MIND_MAP).forEach((leaf) => {
-            if (leaf.view instanceof MindMapView)
-              leaf.view.render();
-          });
-        });
-      }
-    );
+};
+var RenameModal = class extends import_obsidian3.Modal {
+  constructor(app, newName, onRename) {
+    super(app);
+    this.newName = newName;
+    this.onRename = onRename;
   }
-  buildMaxNodeLengthSetting(setting) {
-    setting.setName("Max node text length").setDesc("The maximum number of characters to show in a node before truncating with '...'.").addSlider(
-      (slider) => slider.setLimits(5, 100, 1).setValue(this.plugin.settings.maxNodeLength).onChange((value) => {
-        this.plugin.settings.maxNodeLength = value;
-        void this.plugin.saveSettings();
-        const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_MIND_MAP);
-        const view = leaves.length > 0 ? leaves[0].view : null;
-        if (view instanceof MindMapView)
-          view.render();
-      })
-    );
-  }
-  buildNodeStyleSetting(setting) {
-    setting.setName("Node style").setDesc("Choose the visual appearance of nodes.").addDropdown((dropdown) => dropdown.addOption("pill", "Pill (rounded)").addOption("rect", "Rectangle (sharp)").setValue(this.plugin.settings.nodeStyle).onChange((value) => {
-      this.plugin.settings.nodeStyle = value;
-      void this.plugin.saveSettings();
-      this.app.workspace.getLeavesOfType(VIEW_TYPE_MIND_MAP).forEach((leaf) => {
-        if (leaf.view instanceof MindMapView)
-          leaf.view.render();
-      });
-    }));
-  }
-  buildHotkeySetting(setting, name, key) {
-    setting.setName(name).addText((text) => {
-      text.setValue(this.plugin.settings.hotkeys[key]);
-      text.inputEl.placeholder = "Press keys...";
+  onOpen() {
+    const { contentEl } = this;
+    new import_obsidian3.Setting(contentEl).setName("Rename mind map").setHeading();
+    new import_obsidian3.Setting(contentEl).setName("New name").addText((text) => {
+      text.setValue(this.newName).onChange((value) => this.newName = value);
       text.inputEl.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" || e.isComposing) return;
         e.preventDefault();
-        e.stopPropagation();
-        if (e.key === "Escape" || e.key === "Backspace") {
-          this.plugin.settings.hotkeys[key] = "";
-          text.setValue("");
-          void this.plugin.saveSettings();
-          return;
-        }
-        if (["Control", "Shift", "Alt", "Meta"].includes(e.key))
-          return;
-        const modifiers = [];
-        if (e.ctrlKey || e.metaKey)
-          modifiers.push("Ctrl");
-        if (e.shiftKey)
-          modifiers.push("Shift");
-        if (e.altKey)
-          modifiers.push("Alt");
-        const mainKey = e.key === " " ? "Space" : e.key;
-        const fullKey = (modifiers.length > 0 ? modifiers.join("+") + "+" : "") + (mainKey.length === 1 ? mainKey.toUpperCase() : mainKey);
-        this.plugin.settings.hotkeys[key] = fullKey;
-        text.setValue(fullKey);
-        void this.plugin.saveSettings();
+        this.submit();
       });
     });
+    new import_obsidian3.Setting(contentEl).addButton(
+      (btn) => btn.setButtonText("Rename").setCta().onClick(() => this.submit())
+    );
   }
-  /**
-   * Obsidian 1.13+ settings search index. Keep `display()` for older versions (Path B).
-   * Do not call `PluginSettingTab.update()` — it requires minAppVersion 1.13+.
-   */
-  getSettingDefinitions() {
-    const searchAliases = ["Simple Mindmap", "ObsiMap", "obsimap", "mindmap", "mind map"];
-    return [
-      {
-        name: "Export folder",
-        desc: "Default folder for exported files and new notes.",
-        aliases: searchAliases,
-        render: (setting) => this.buildExportFolderSetting(setting)
-      },
-      {
-        name: "Theme",
-        desc: "Select a color theme for your mindmap nodes.",
-        aliases: searchAliases,
-        render: (setting) => this.buildThemeSetting(setting)
-      },
-      {
-        name: "Mind map layout",
-        desc: "Outline grows to the right like a list. Radial places root topics on both left and right (auto-balanced).",
-        aliases: searchAliases,
-        render: (setting) => this.buildLayoutModeSetting(setting)
-      },
-      {
-        name: "Strip metadata from full note",
-        desc: "Automatically remove YAML frontmatter/properties when exporting content.",
-        aliases: searchAliases,
-        control: { type: "toggle", key: "stripMetadata" }
-      },
-      {
-        name: "Show hover preview",
-        desc: "Show the full node text when hovering over truncated nodes.",
-        aliases: searchAliases,
-        control: { type: "toggle", key: "showHoverPreview" }
-      },
-      {
-        name: "Max node text length",
-        desc: "The maximum number of characters to show in a node before truncating with '...'.",
-        aliases: searchAliases,
-        render: (setting) => this.buildMaxNodeLengthSetting(setting)
-      },
-      {
-        name: "Node style",
-        desc: "Choose the visual appearance of nodes.",
-        aliases: searchAliases,
-        render: (setting) => this.buildNodeStyleSetting(setting)
-      },
-      ..._MindMapSettingTab.OPS_HOTKEYS.map(([name, key]) => ({
-        name,
-        aliases: searchAliases,
-        render: (setting) => this.buildHotkeySetting(setting, name, key)
-      })),
-      ..._MindMapSettingTab.MOVE_HOTKEYS.map(([name, key]) => ({
-        name,
-        aliases: searchAliases,
-        render: (setting) => this.buildHotkeySetting(setting, name, key)
-      }))
-    ];
+  submit() {
+    this.close();
+    this.onRename(this.newName);
+  }
+  onClose() {
+    this.contentEl.empty();
   }
 };
-var MindMapSettingTab = _MindMapSettingTab;
-MindMapSettingTab.OPS_HOTKEYS = [
+
+// src/core/settings-tab.ts
+var SEARCH_ALIASES = ["Simple Mindmap", "ObsiMap", "obsimap", "mindmap", "mind map"];
+var NODE_HOTKEYS = [
   ["Add child node", "addChild"],
   ["Add sibling node", "addSibling"],
   ["Delete node", "delete"],
@@ -521,121 +691,340 @@ MindMapSettingTab.OPS_HOTKEYS = [
   ["Create note from node", "createNote"],
   ["Open linked note", "openNote"]
 ];
-MindMapSettingTab.MOVE_HOTKEYS = [
-  ["Move node up (Shift+)", "reorderUp"],
-  ["Move node down (Shift+)", "reorderDown"],
-  ["Demote node (Shift+move right)", "demote"],
+var MOVE_HOTKEYS = [
+  ["Move node up", "reorderUp"],
+  ["Move node down", "reorderDown"],
+  ["Promote node (one level up)", "promote"],
+  ["Demote node (one level down)", "demote"],
   ["Fold/unfold subtree", "toggleCollapse"]
 ];
-var FolderSuggestModal = class extends import_obsidian.FuzzySuggestModal {
-  constructor(app, onSelect) {
-    super(app);
-    this.onSelect = onSelect;
-    this.folders = collectVaultFolders(this.app.vault.getRoot());
+var LINKS = [
+  ["Buy me a coffee", "https://www.buymeacoffee.com/creative781"],
+  ["YouTube channel", "https://www.youtube.com/@creative781"],
+  ["Blog", "https://creative781.cafe24.com/"]
+];
+var MindMapSettingTab = class extends import_obsidian4.PluginSettingTab {
+  constructor(app, mindMapPlugin) {
+    super(app, mindMapPlugin);
+    this.mindMapPlugin = mindMapPlugin;
   }
-  getItems() {
-    return this.folders;
+  get settings() {
+    return this.mindMapPlugin.settings;
   }
-  getItemText(item) {
-    return item.path;
+  /** Obsidian 1.13+ renders and indexes these definitions; older versions call `display()`. */
+  getSettingDefinitions() {
+    return this.buildGroups();
   }
-  onChooseItem(item, evt) {
-    this.onSelect(item);
+  display() {
+    this.containerEl.empty();
+    for (const group of this.buildGroups()) {
+      new import_obsidian4.Setting(this.containerEl).setName(group.heading).setHeading();
+      for (const item of group.items) {
+        const setting = new import_obsidian4.Setting(this.containerEl).setName(item.name);
+        if (item.desc) setting.setDesc(item.desc);
+        item.render(setting);
+      }
+    }
   }
-};
-var SaveModal = class extends import_obsidian.Modal {
-  constructor(app, defaultName, onSave) {
-    super(app);
-    this.fileName = defaultName;
-    this.onSave = onSave;
+  save() {
+    void this.mindMapPlugin.saveSettings();
+    this.mindMapPlugin.refreshViews();
   }
-  onOpen() {
-    const { contentEl } = this;
-    new import_obsidian.Setting(contentEl).setName("Save mind map").setHeading();
-    new import_obsidian.Setting(contentEl).setName("File name").addText(
-      (text) => text.setValue(this.fileName).onChange((value) => this.fileName = value)
-    );
-    new import_obsidian.Setting(contentEl).addButton(
-      (btn) => btn.setButtonText("Save").setCta().onClick(() => {
-        void this.onSave(this.fileName);
-        this.close();
+  buildGroups() {
+    const item = (name, desc, render) => ({
+      name,
+      desc,
+      aliases: SEARCH_ALIASES,
+      render
+    });
+    const toggle = (name, desc, key) => item(name, desc, (setting) => {
+      setting.addToggle(
+        (component) => component.setValue(this.settings[key]).onChange((value) => {
+          this.settings[key] = value;
+          this.save();
+        })
+      );
+    });
+    const hotkey = ([name, key]) => item(name, "", (setting) => this.renderHotkey(setting, key));
+    return [
+      {
+        type: "group",
+        heading: "Appearance",
+        items: [
+          item("Theme", "Select a color theme for your mind map nodes.", (setting) => {
+            setting.addDropdown(
+              (dropdown) => dropdown.addOption("default", "Default Obsidian").addOption("vibrant", "Vibrant colors").addOption("contrast", "High contrast").setValue(this.settings.theme).onChange((value) => {
+                this.settings.theme = value;
+                this.save();
+              })
+            );
+          }),
+          item(
+            "Mind map layout",
+            "Outline grows to the right like a list. Radial places root topics on both left and right (auto-balanced).",
+            (setting) => {
+              setting.addDropdown(
+                (dropdown) => dropdown.addOption("outline", "Outline (list)").addOption("radial", "Radial (balanced)").setValue(this.settings.layoutMode).onChange((value) => {
+                  this.settings.layoutMode = value === "radial" ? "radial" : "outline";
+                  this.save();
+                })
+              );
+            }
+          ),
+          item("Node style", "Choose the visual appearance of nodes.", (setting) => {
+            setting.addDropdown(
+              (dropdown) => dropdown.addOption("pill", "Pill (rounded)").addOption("rect", "Rectangle (sharp)").setValue(this.settings.nodeStyle).onChange((value) => {
+                this.settings.nodeStyle = value === "rect" ? "rect" : "pill";
+                this.save();
+              })
+            );
+          }),
+          item(
+            "Max node text length",
+            "The maximum number of characters to show in a node before truncating with '...'.",
+            (setting) => {
+              setting.addSlider(
+                (slider) => slider.setLimits(5, 100, 1).setValue(this.settings.maxNodeLength).onChange((value) => {
+                  this.settings.maxNodeLength = value;
+                  this.save();
+                })
+              );
+            }
+          ),
+          toggle(
+            "Show hover preview",
+            "Show the full node text when hovering over truncated nodes.",
+            "showHoverPreview"
+          )
+        ]
+      },
+      {
+        type: "group",
+        heading: "Import and export",
+        items: [
+          item(
+            "Export folder",
+            "Default folder for new mind maps, exported files, and new notes. Leave empty for the vault root.",
+            (setting) => this.renderExportFolder(setting)
+          ),
+          toggle(
+            "Strip metadata from full note",
+            "Automatically remove YAML frontmatter/properties when exporting content.",
+            "stripMetadata"
+          ),
+          toggle(
+            "Create notes from OPML body",
+            "When enabled, document text stored in the OPML file (such as Scrivener's _note) is saved as notes and nodes link to them. When disabled, only outline titles are imported.",
+            "opmlImportCreateNotes"
+          ),
+          item(
+            "OPML import subfolder",
+            "Notes are created under export folder / this subfolder / OPML file name.",
+            (setting) => {
+              setting.addText(
+                (text) => text.setPlaceholder("OPML Import").setValue(this.settings.opmlImportSubfolder).onChange((value) => {
+                  this.settings.opmlImportSubfolder = value;
+                  this.save();
+                })
+              );
+            }
+          )
+        ]
+      },
+      { type: "group", heading: "Node hotkeys", items: NODE_HOTKEYS.map(hotkey) },
+      {
+        type: "group",
+        heading: "Movement hotkeys",
+        items: [
+          ...MOVE_HOTKEYS.map(hotkey),
+          item(
+            "Multi-node selection",
+            "Hold Cmd / Ctrl (fixed) while pressing the arrow keys or clicking to select several nodes.",
+            () => {
+            }
+          )
+        ]
+      },
+      {
+        type: "group",
+        heading: "Support",
+        items: [
+          item(
+            "Support the developer",
+            "If you find this plugin helpful, please consider supporting the development!",
+            (setting) => {
+              for (const [label, url] of LINKS) {
+                setting.addButton(
+                  (button) => button.setButtonText(label).onClick(() => {
+                    window.open(url);
+                  })
+                );
+              }
+            }
+          )
+        ]
+      }
+    ];
+  }
+  renderExportFolder(setting) {
+    let input;
+    const update = (value) => {
+      this.settings.exportFolder = value;
+      this.save();
+    };
+    setting.addText((text) => {
+      input = text;
+      text.setPlaceholder("Example: mind-maps/exports").setValue(this.settings.exportFolder).onChange(update);
+    }).addButton(
+      (button) => button.setButtonText("Select folder").onClick(() => {
+        new FolderSuggestModal(this.app, (folder) => {
+          const path = folder.isRoot() ? "" : folder.path;
+          input.setValue(path);
+          update(path);
+        }).open();
       })
     );
   }
-  onClose() {
-    const { contentEl } = this;
-    contentEl.empty();
+  renderHotkey(setting, key) {
+    setting.addText((text) => {
+      const update = (value) => {
+        this.settings.hotkeys[key] = value;
+        text.setValue(value);
+        this.save();
+      };
+      text.setValue(this.settings.hotkeys[key]).setPlaceholder("Press keys...");
+      text.inputEl.addEventListener("keydown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === "Escape" || e.key === "Backspace") update("");
+        else if (!["Control", "Shift", "Alt", "Meta", "Process"].includes(e.key)) update(hotkeyFromEvent(e));
+      });
+    });
   }
 };
-var _MindMapView = class extends import_obsidian.TextFileView {
+
+// src/core/view.ts
+var import_obsidian5 = require("obsidian");
+
+// src/core/layout.ts
+var NODE_HEIGHT = 40;
+var SIBLING_DROP_GAP = 40;
+var BRANCH_GAP = 80;
+var SIBLING_GAP = 30;
+var MIN_SUBTREE_HEIGHT = 60;
+var OUTLINE_ROOT = { x: 100, y: 300 };
+var RADIAL_ROOT = { x: 500, y: 300 };
+function layoutTree(root, radial, widthOf) {
+  const heights = /* @__PURE__ */ new Map();
+  const sides = /* @__PURE__ */ new Map();
+  const stackHeight = (nodes) => nodes.reduce((sum, node) => sum + measure(node), 0) + Math.max(0, nodes.length - 1) * SIBLING_GAP;
+  const measure = (node) => {
+    const known = heights.get(node);
+    if (known !== void 0) return known;
+    const height = node.children.length === 0 || node.collapsed ? MIN_SUBTREE_HEIGHT : Math.max(MIN_SUBTREE_HEIGHT, stackHeight(node.children));
+    heights.set(node, height);
+    return height;
+  };
+  const placeStack = (nodes, edge, centerY, side) => {
+    let y = centerY - stackHeight(nodes) / 2;
+    for (const node of nodes) {
+      const height = measure(node);
+      const width = widthOf(node.text);
+      node.x = side === "left" ? edge - width : edge;
+      node.y = y + height / 2;
+      sides.set(node.id, side);
+      if (!node.collapsed && node.children.length > 0) {
+        const nextEdge = side === "left" ? node.x - BRANCH_GAP : node.x + width + BRANCH_GAP;
+        placeStack(node.children, nextEdge, node.y, side);
+      }
+      y += height + SIBLING_GAP;
+    }
+  };
+  const origin = radial ? RADIAL_ROOT : OUTLINE_ROOT;
+  root.x = origin.x;
+  root.y = origin.y;
+  sides.set(root.id, "right");
+  if (radial) ensureRootChildSides(root);
+  if (root.collapsed || root.children.length === 0) return sides;
+  const rightEdge = origin.x + widthOf(root.text) + BRANCH_GAP;
+  if (radial) {
+    placeStack(root.children.filter((c) => c.side !== "left"), rightEdge, origin.y, "right");
+    placeStack(root.children.filter((c) => c.side === "left"), origin.x - BRANCH_GAP, origin.y, "left");
+  } else {
+    placeStack(root.children, rightEdge, origin.y, "right");
+  }
+  return sides;
+}
+
+// src/core/view.ts
+var LONG_PRESS_MS = 500;
+var LONG_PRESS_MOVE_THRESHOLD = 10;
+var DRAG_THRESHOLD = 5;
+var HISTORY_LIMIT = 50;
+var NODE_PADDING = 40;
+var MIN_NODE_WIDTH = 120;
+var DROP_LINE_GAP = 6;
+var LINK_ICON_SIZE = 14;
+var LINK_ICON_GAP = 6;
+var LINK_ICON_PATH = "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7ZM14 2v4a2 2 0 0 0 2 2h4M10 9H8M16 13H8M16 17H8";
+var THEMES = ["default", "vibrant", "contrast"];
+function targetElement(e) {
+  const node = e.target;
+  return node && node.nodeType === 1 ? node : null;
+}
+var MindMapView = class _MindMapView extends import_obsidian5.TextFileView {
   constructor(leaf, plugin) {
     super(leaf);
-    this.selectedNodeId = null;
-    this.selectedNodeIds = /* @__PURE__ */ new Set();
+    this.plugin = plugin;
+    this.mindMapData = createEmptyMindMap();
+    this.selectedNodeId = "root";
+    this.selectedNodeIds = /* @__PURE__ */ new Set(["root"]);
+    this.undoStack = [];
+    this.redoStack = [];
+    /** File content as it was loaded. Returned unchanged until the map is edited. */
+    this.loadedData = null;
+    this.isModified = false;
+    this.hasUnsavedChanges = false;
+    /** True while the file content could not be read. The map is locked so the file stays untouched. */
+    this.isUnreadable = false;
     this.zoom = 1;
     this.panX = 0;
     this.panY = 0;
-    this.isDragging = false;
-    this.lastMouseX = 0;
-    this.lastMouseY = 0;
-    this.isEditing = false;
-    /** Rename chosen from context menu; started after menu closes so focus is not stolen. */
-    this.pendingContextMenuRename = null;
-    this.historyStack = [];
-    // Internal Drag and Drop state
-    this.draggedNodeId = null;
-    this.dragTargetNodeId = null;
-    this.dragDropMode = null;
-    this.ghostNode = null;
-    this.dragStartX = 0;
-    this.dragStartY = 0;
-    this.isInternalDragging = false;
-    this.isToolbarExpanded = false;
-    this.currentTooltip = null;
-    this.suppressNextClick = false;
-    this.suppressHotkeysUntil = 0;
-    this.editInputEl = null;
-    this.editViewportResizeHandler = null;
-    this.viewportResizeObserver = null;
-    this.viewportResizeRaf = null;
     this.svgContainerEl = null;
-    /** SVG clip rect matching the visible map pane (clips pan/zoom content). */
-    this.viewportClipRect = null;
-    this.viewportClipId = "";
-    this.boundWindowKeyDown = null;
-    this.headerGuardKeyDown = null;
-    /** When dropping onto root as child in radial mode, prefer this side. */
-    this.pendingRootDropSide = null;
-    this.plugin = plugin;
-    this.settings = plugin.settings;
-    this.metadataCache = plugin.app.metadataCache;
-    this.mindMapData = {
-      root: {
-        id: "root",
-        text: "Central idea",
-        children: []
-      }
-    };
-    this.selectedNodeId = "root";
-    this.selectedNodeIds.add("root");
+    this.svg = null;
+    this.g = null;
+    this.unreadableEl = null;
+    /** SVG clip rect matching the visible map pane (keeps nodes from painting into the sidebars). */
+    this.clipRect = null;
+    this.nodeElements = /* @__PURE__ */ new Map();
+    this.branchSides = /* @__PURE__ */ new Map();
+    this.measureContext = null;
+    this.textWidths = /* @__PURE__ */ new Map();
+    this.edit = null;
+    this.pendingCommit = Promise.resolve();
+    /** Rename chosen from the context menu; started after the menu closes so focus is not stolen. */
+    this.pendingMenuRename = null;
+    this.suppressHotkeysUntil = 0;
+    this.dropTarget = null;
+    this.dropIndicatorEl = null;
+    this.cancelPointerAction = null;
+    this.lastMenuOpenedAt = 0;
+    this.tooltipEl = null;
+    this.detachWindowListeners = null;
   }
-  isHeaderTitleEditing() {
-    return false;
+  get settings() {
+    return this.plugin.settings;
   }
-  focusContainer() {
-    const container = this.containerEl.querySelector(".mindmap-svg-container");
-    if (container instanceof HTMLElement) {
-      container.focus({ preventScroll: true });
-    }
+  get root() {
+    return this.mindMapData.root;
   }
-  isNodeTextEditActive() {
-    return this.editInputEl !== null && document.activeElement === this.editInputEl;
+  get isRadial() {
+    return this.settings.layoutMode === "radial";
   }
-  endNodeTextEdit() {
-    if (this.editInputEl) {
-      this.editInputEl.blur();
-    }
-    this.teardownEditInput();
+  /** Path used to resolve links inside this map. */
+  get sourcePath() {
+    var _a, _b;
+    return (_b = (_a = this.file) == null ? void 0 : _a.path) != null ? _b : "";
   }
   getViewType() {
     return VIEW_TYPE_MIND_MAP;
@@ -644,2252 +1033,1372 @@ var _MindMapView = class extends import_obsidian.TextFileView {
     return "lucide-git-graph";
   }
   getDisplayText() {
-    if (this.file)
-      return this.file.basename;
-    return "Obsimap";
+    var _a, _b;
+    return (_b = (_a = this.file) == null ? void 0 : _a.basename) != null ? _b : "Mind map";
   }
+  // ---------------------------------------------------------------- file
   getViewData() {
-    const jsonData = JSON.stringify(this.mindMapData, null, 2);
-    return `---
-type: mindmap
----
-
-\`\`\`json
-${jsonData}
-\`\`\``;
+    if (this.loadedData !== null && (this.isUnreadable || !this.isModified)) return this.loadedData;
+    return serializeMindMap(this.mindMapData);
   }
+  /** `clear` is true when a different file is opened, false when the open file changed on disk. */
   setViewData(data, clear) {
-    const jsonMatch = data.match(/```json\n([\s\S]*?)\n```/);
-    if (jsonMatch) {
-      const parsed = parseMindMapJson(jsonMatch[1]);
-      if (parsed) {
-        this.mindMapData = parsed;
-        if (this.mindMapData.root) {
-          this.selectedNodeId = this.mindMapData.root.id;
-          this.selectedNodeIds.clear();
-          this.selectedNodeIds.add(this.mindMapData.root.id);
-        }
-      } else {
-        console.error("Failed to parse mindmap data");
-      }
+    const parsed = parseMindMapFile(data);
+    if (!parsed && !clear && this.hasUnsavedChanges) {
+      this.markModified();
+      return;
+    }
+    const draft = !clear && this.edit ? this.edit : null;
+    const draftText = draft == null ? void 0 : draft.input.value;
+    const draftIsNew = Boolean(draft == null ? void 0 : draft.created);
+    this.closeEditor();
+    this.loadedData = data;
+    this.isModified = false;
+    this.hasUnsavedChanges = false;
+    this.isUnreadable = parsed === null;
+    this.mindMapData = parsed != null ? parsed : createEmptyMindMap();
+    this.undoStack = [];
+    this.redoStack = [];
+    if (clear) {
+      this.selectOnly("root");
+      this.zoom = 1;
+      this.panX = 0;
+      this.panY = 0;
+    } else {
+      this.dropMissingSelection();
     }
     this.render();
-    window.setTimeout(() => this.focusContainer(), 200);
+    if (clear) this.ensureNodeInView("root");
+    const draftNode = draft && !draftIsNew ? findNodeById(this.root, draft.nodeId) : null;
+    if (draftNode && draftText !== void 0) {
+      this.openEditor(draftNode, null);
+      if (this.edit) this.edit.input.value = draftText;
+    } else if (clear) {
+      this.containerEl.win.setTimeout(() => this.focusIfActive(), 200);
+    }
   }
   clear() {
-    this.mindMapData = {
-      root: { id: "root", text: "Central idea", children: [] }
-    };
-    this.selectedNodeId = "root";
-    this.selectedNodeIds.clear();
-    this.selectedNodeIds.add("root");
+    this.closeEditor();
+    this.mindMapData = createEmptyMindMap();
+    this.undoStack = [];
+    this.redoStack = [];
+    this.loadedData = null;
+    this.isModified = false;
+    this.isUnreadable = false;
+    this.selectOnly("root");
     this.render();
   }
+  async save(clear) {
+    this.hasUnsavedChanges = false;
+    await super.save(clear);
+  }
+  async onUnloadFile(file) {
+    if (this.edit) this.commitEdit(false);
+    await this.pendingCommit;
+    await super.onUnloadFile(file);
+  }
+  markModified() {
+    this.isModified = true;
+    this.hasUnsavedChanges = true;
+    this.requestSave();
+  }
+  /** Rewrites node texts after linked notes were renamed. Not an undoable step, so history follows along. */
+  updateNodeTexts(update) {
+    if (this.isUnreadable) return;
+    const apply = (root) => {
+      let changed = false;
+      walkTree(root, (node) => {
+        const text = update(node.text);
+        if (text === node.text) return;
+        node.text = text;
+        changed = true;
+      });
+      return changed;
+    };
+    for (const entry of [...this.undoStack, ...this.redoStack]) {
+      const data = parseMindMapJson(entry.json);
+      if (data && apply(data.root)) entry.json = mindMapToJson(data);
+    }
+    if (apply(this.root)) {
+      this.render();
+      this.markModified();
+    }
+  }
+  // ---------------------------------------------------------------- history
+  snapshot() {
+    return { json: mindMapToJson(this.mindMapData), selectedId: this.selectedNodeId };
+  }
+  pushHistory(before) {
+    this.undoStack.push(before);
+    if (this.undoStack.length > HISTORY_LIMIT) this.undoStack.shift();
+    this.redoStack = [];
+  }
+  /** Runs a change as one undoable step. `change` returns false when it did nothing. */
+  mutate(change) {
+    if (this.isUnreadable) return false;
+    const before = this.snapshot();
+    if (!change()) return false;
+    this.pushHistory(before);
+    this.dropMissingSelection();
+    this.render();
+    this.ensureNodeInView(this.selectedNodeId);
+    this.markModified();
+    return true;
+  }
+  restore(entry) {
+    const data = parseMindMapJson(entry.json);
+    if (!data) return false;
+    this.mindMapData = data;
+    this.selectOnly(findNodeById(data.root, entry.selectedId) ? entry.selectedId : "root");
+    this.render();
+    this.ensureNodeInView(this.selectedNodeId);
+    this.markModified();
+    return true;
+  }
+  stepHistory(from, to, label) {
+    const entry = from.pop();
+    if (!entry) return;
+    const current = this.snapshot();
+    if (!this.restore(entry)) return;
+    to.push(current);
+    new import_obsidian5.Notice(label);
+  }
+  undo() {
+    this.stepHistory(this.undoStack, this.redoStack, "Undo");
+  }
+  redo() {
+    this.stepHistory(this.redoStack, this.undoStack, "Redo");
+  }
+  // ---------------------------------------------------------------- lifecycle
   async onOpen() {
     await super.onOpen();
     const container = this.contentEl;
     container.empty();
     container.classList.add("mind-map-view");
-    container.classList.add(`theme-${this.settings.theme}`);
-    const svgContainer = container.createEl("div", { cls: "mindmap-svg-container" });
-    this.svgContainerEl = svgContainer;
+    const svgContainer = container.createDiv({ cls: "mindmap-svg-container" });
     svgContainer.tabIndex = 0;
-    const controls = svgContainer.createEl("div", { cls: "mindmap-controls-floating" });
-    if (!this.isToolbarExpanded)
-      controls.classList.add("is-collapsed");
-    const toggleBtn = this.createControlButton(controls, "lucide-menu", "Menu", () => {
-      this.isToolbarExpanded = !this.isToolbarExpanded;
-      controls.classList.toggle("is-collapsed", !this.isToolbarExpanded);
-      const iconEl = toggleBtn.querySelector(".lucide");
-      if (iconEl instanceof Element)
-        iconEl.replaceWith(createDiv());
-      (0, import_obsidian.setIcon)(toggleBtn, this.isToolbarExpanded ? "lucide-chevron-left" : "lucide-menu");
+    this.svgContainerEl = svgContainer;
+    this.buildToolbar(svgContainer);
+    this.unreadableEl = svgContainer.createDiv({ cls: "mindmap-unreadable" });
+    this.unreadableEl.createEl("p", { text: "This mind map could not be read." });
+    this.unreadableEl.createEl("p", {
+      text: "The file may be damaged or contain a sync conflict. It is locked and will not be changed. Restore an earlier version from a backup or your sync history, or repair the file in a text editor."
     });
-    toggleBtn.classList.add("toolbar-toggle-btn");
-    (0, import_obsidian.setIcon)(toggleBtn, this.isToolbarExpanded ? "lucide-chevron-left" : "lucide-menu");
-    const btnContainer = controls.createEl("div", { cls: "toolbar-buttons" });
-    this.createControlButton(btnContainer, "lucide-file-input", "Import markdown", () => void this.promptImport());
-    this.createControlButton(btnContainer, "lucide-file-output", "Export markdown", () => void this.exportMarkdown());
-    this.createControlButton(btnContainer, "lucide-file-text", "Full note", () => void this.exportFullNote());
-    this.svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    this.svg.setAttribute("width", "100%");
-    this.svg.setAttribute("height", "100%");
-    this.svg.setAttribute("overflow", "hidden");
-    this.svg.classList.add("mindmap-svg");
-    svgContainer.appendChild(this.svg);
-    this.viewportClipId = `obsimap-clip-${this.leaf.id}-${Date.now()}`;
-    const defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
-    const clipPath = document.createElementNS("http://www.w3.org/2000/svg", "clipPath");
-    clipPath.setAttribute("id", this.viewportClipId);
-    this.viewportClipRect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-    this.viewportClipRect.setAttribute("x", "0");
-    this.viewportClipRect.setAttribute("y", "0");
-    this.viewportClipRect.setAttribute("width", "1");
-    this.viewportClipRect.setAttribute("height", "1");
-    clipPath.appendChild(this.viewportClipRect);
-    defs.appendChild(clipPath);
-    this.svg.appendChild(defs);
-    const clippedRoot = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    clippedRoot.setAttribute("clip-path", `url(#${this.viewportClipId})`);
-    this.svg.appendChild(clippedRoot);
-    this.g = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    clippedRoot.appendChild(this.g);
-    this.syncViewportClip();
-    window.setTimeout(() => {
-      svgContainer.focus();
-    }, 100);
-    this.registerDomEvent(svgContainer, "pointerdown", (e) => {
-      if (e.button !== 0 && e.button !== 1)
-        return;
-      svgContainer.focus({ preventScroll: true });
+    const svg = svgContainer.createSvg("svg", {
+      cls: "mindmap-svg",
+      attr: { width: "100%", height: "100%", overflow: "hidden" }
     });
-    this.boundWindowKeyDown = (e) => {
-      if (this.app.workspace.getActiveViewOfType(_MindMapView) !== this)
-        return;
-      if (Date.now() < this.suppressHotkeysUntil)
-        return;
-      if (this.isNodeTextEditActive())
-        return;
-      if (this.isHeaderTitleEditing())
-        return;
-      const targetEl = e.target instanceof HTMLElement ? e.target : null;
-      if (targetEl && targetEl.closest(".view-header"))
-        return;
-      if (targetEl && (targetEl.tagName === "INPUT" || targetEl.tagName === "TEXTAREA" || targetEl.isContentEditable))
-        return;
-      if (targetEl && targetEl.closest(".mindmap-control-btn"))
-        return;
-      if (targetEl && targetEl.closest(".menu"))
-        return;
-      if (e.key === " ") {
-        this.setMapCursor("grab");
-      }
-      if (e.key === "F2") {
-        e.preventDefault();
-        this.renameFile();
-        return;
-      }
-      this.handleKeyDown(e);
-    };
-    window.addEventListener("keydown", this.boundWindowKeyDown, false);
-    this.registerDomEvent(svgContainer, "dragover", (e) => {
-      e.preventDefault();
-      if (e.dataTransfer)
-        e.dataTransfer.dropEffect = "copy";
-      const target = this.findDropTargetAt(e.clientX, e.clientY);
-      if (target) {
-        if (this.dragTargetNodeId !== target.node.id || this.dragDropMode !== target.mode) {
-          this.dragTargetNodeId = target.node.id;
-          this.dragDropMode = target.mode;
-          this.updateVisualIndicators();
-        }
-      } else if (this.dragTargetNodeId) {
-        this.dragTargetNodeId = null;
-        this.dragDropMode = null;
-        this.updateVisualIndicators();
-      }
+    this.svg = svg;
+    const clipId = `obsimap-clip-${createNodeId()}`;
+    const clipPath = svg.createSvg("defs").createSvg("clipPath", { attr: { id: clipId } });
+    this.clipRect = clipPath.createSvg("rect", { attr: { x: 0, y: 0, width: 1, height: 1 } });
+    this.g = svg.createSvg("g", { attr: { "clip-path": `url(#${clipId})` } }).createSvg("g");
+    this.registerPointerEvents(svgContainer, svg);
+    this.registerExternalDrop(svgContainer);
+    this.attachWindowListeners(this.containerEl.win);
+    this.register(this.containerEl.onWindowMigrated((win) => this.attachWindowListeners(win)));
+    this.register(() => {
+      var _a, _b;
+      (_a = this.detachWindowListeners) == null ? void 0 : _a.call(this);
+      (_b = this.cancelPointerAction) == null ? void 0 : _b.call(this);
+      this.hideTooltip();
     });
-    this.registerDomEvent(svgContainer, "drop", (e) => {
-      e.preventDefault();
-      const target = this.findDropTargetAt(e.clientX, e.clientY);
-      this.dragTargetNodeId = null;
-      this.dragDropMode = null;
-      this.updateVisualIndicators();
-      if (!target)
-        return;
-      this.handleExternalDrop(e, target.node, target.mode);
-    });
-    this.registerDomEvent(svgContainer, "keyup", (e) => {
-      if (e.key === " ") {
-        if (!this.isDragging)
-          this.setMapCursor("default");
-      }
-    });
-    this.registerDomEvent(this.svg, "wheel", (e) => {
-      e.preventDefault();
-      const zoomSpeed = 1e-3;
-      this.zoom -= e.deltaY * zoomSpeed;
-      this.zoom = Math.max(0.1, Math.min(this.zoom, 5));
-      this.updateTransform();
-    });
-    this.registerDomEvent(this.svg, "pointerdown", (e) => {
-      if (e.button === 0 || e.button === 1) {
-        this.focusContainer();
-        this.isDragging = true;
-        this.lastMouseX = e.clientX;
-        this.lastMouseY = e.clientY;
-        this.setMapCursor("grabbing");
-        this.svg.setPointerCapture(e.pointerId);
-      }
-    });
-    this.registerDomEvent(this.svg, "pointermove", (e) => {
-      if (this.isDragging) {
-        const dx = e.clientX - this.lastMouseX;
-        const dy = e.clientY - this.lastMouseY;
-        this.panX += dx;
-        this.panY += dy;
-        this.lastMouseX = e.clientX;
-        this.lastMouseY = e.clientY;
-        this.updateTransform();
-      }
-    });
-    this.registerDomEvent(this.svg, "pointerup", (e) => {
-      this.isDragging = false;
-      if (this.svg) {
-        this.setMapCursor("default");
-        this.svg.releasePointerCapture(e.pointerId);
-      }
-    });
-    this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
-      if (leaf === this.leaf) {
-        window.setTimeout(() => this.focusContainer(), 50);
-      }
-    }));
-    this.viewportResizeObserver = new ResizeObserver(() => {
-      if (this.viewportResizeRaf !== null)
-        window.cancelAnimationFrame(this.viewportResizeRaf);
-      this.viewportResizeRaf = window.requestAnimationFrame(() => {
-        this.viewportResizeRaf = null;
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", (leaf) => {
+        if (leaf === this.leaf) this.containerEl.win.setTimeout(() => this.focusIfActive(), 50);
+      })
+    );
+    this.registerEvent(
+      this.app.workspace.on("css-change", () => {
+        this.measureContext = null;
+        this.textWidths.clear();
+        this.render();
+      })
+    );
+    let resizeFrame = 0;
+    const observer = new ResizeObserver(() => {
+      window.cancelAnimationFrame(resizeFrame);
+      resizeFrame = window.requestAnimationFrame(() => {
         this.syncViewportClip();
-        if (this.selectedNodeId)
-          this.scrollSelectionIntoView();
+        this.ensureNodeInView(this.selectedNodeId);
       });
     });
-    this.viewportResizeObserver.observe(svgContainer);
+    observer.observe(svgContainer);
     this.register(() => {
-      var _a;
-      if (this.viewportResizeRaf !== null)
-        window.cancelAnimationFrame(this.viewportResizeRaf);
-      (_a = this.viewportResizeObserver) == null ? void 0 : _a.disconnect();
-      this.viewportResizeObserver = null;
+      window.cancelAnimationFrame(resizeFrame);
+      observer.disconnect();
     });
+    this.applySettings();
+  }
+  buildToolbar(parent) {
+    const controls = parent.createDiv({ cls: ["mindmap-controls-floating", "is-collapsed"] });
+    const addButton = (container, icon, tooltip, onClick) => {
+      const button = container.createDiv({ cls: "mindmap-control-btn" });
+      (0, import_obsidian5.setIcon)(button, icon);
+      (0, import_obsidian5.setTooltip)(button, tooltip);
+      this.registerDomEvent(button, "click", () => {
+        onClick();
+        window.requestAnimationFrame(() => this.focusIfActive());
+      });
+      return button;
+    };
+    const toggle = addButton(controls, "lucide-menu", "Menu", () => {
+      const collapsed = controls.classList.toggle("is-collapsed");
+      (0, import_obsidian5.setIcon)(toggle, collapsed ? "lucide-menu" : "lucide-chevron-left");
+    });
+    toggle.classList.add("toolbar-toggle-btn");
+    const buttons = controls.createDiv({ cls: "toolbar-buttons" });
+    addButton(buttons, "lucide-file-input", "Import markdown", () => this.promptMarkdownImport());
+    addButton(buttons, "lucide-file-output", "Export markdown", () => void this.exportOutline());
+    addButton(buttons, "lucide-file-text", "Full note", () => void this.exportFullNote());
+    addButton(buttons, "lucide-download", "Import OPML", () => this.promptOpmlImport());
+    addButton(buttons, "lucide-upload", "Export OPML", () => {
+      if (!this.isUnreadable) void exportOpml(this.app, this.settings, this.root, this.sourcePath);
+    });
+  }
+  /** Redraws with the current plugin settings. */
+  applySettings() {
+    for (const theme of THEMES) {
+      this.contentEl.classList.toggle(`theme-${theme}`, theme === this.settings.theme);
+    }
     this.render();
   }
-  /** Keep the SVG clip rect matched to the visible map pane size. */
-  syncViewportClip() {
-    var _a, _b, _c, _d;
-    if (!this.viewportClipRect)
-      return;
-    const w = ((_a = this.svg) == null ? void 0 : _a.clientWidth) || ((_b = this.svgContainerEl) == null ? void 0 : _b.clientWidth) || 0;
-    const h = ((_c = this.svg) == null ? void 0 : _c.clientHeight) || ((_d = this.svgContainerEl) == null ? void 0 : _d.clientHeight) || 0;
-    this.viewportClipRect.setAttribute("width", String(Math.max(1, Math.floor(w))));
-    this.viewportClipRect.setAttribute("height", String(Math.max(1, Math.floor(h))));
+  focusContainer() {
+    var _a;
+    (_a = this.svgContainerEl) == null ? void 0 : _a.focus({ preventScroll: true });
   }
-  createControlButton(container, iconId, tooltip, onClick) {
-    const btn = container.createEl("div", { cls: "mindmap-control-btn" });
-    (0, import_obsidian.setIcon)(btn, iconId);
-    (0, import_obsidian.setTooltip)(btn, tooltip);
-    this.registerDomEvent(btn, "click", () => {
-      onClick();
-      window.requestAnimationFrame(() => this.focusContainer());
-    });
-    return btn;
+  /** Never pulls the focus away from another pane, a dialog, or a text that is being edited. */
+  focusIfActive() {
+    if (this.edit || this.app.workspace.getActiveViewOfType(_MindMapView) !== this) return;
+    if (this.containerEl.doc.querySelector(".modal-container")) return;
+    this.focusContainer();
   }
-  /** Toggles the map pane cursor via CSS classes (no static inline styles). */
-  setMapCursor(mode) {
-    const svgContainer = this.svgContainerEl;
-    if (!svgContainer)
-      return;
-    svgContainer.classList.toggle("is-cursor-grab", mode === "grab");
-    svgContainer.classList.toggle("is-cursor-grabbing", mode === "grabbing");
+  attachWindowListeners(win) {
+    var _a;
+    (_a = this.detachWindowListeners) == null ? void 0 : _a.call(this);
+    const onKeyDown = (e) => this.onWindowKeyDown(e);
+    win.addEventListener("keydown", onKeyDown);
+    this.detachWindowListeners = () => {
+      win.removeEventListener("keydown", onKeyDown);
+      this.detachWindowListeners = null;
+    };
   }
-  updateTransform() {
-    this.syncViewportClip();
-    this.g.setAttribute("transform", `translate(${this.panX}, ${this.panY}) scale(${this.zoom})`);
-    this.repositionActiveEditInput();
-  }
-  repositionActiveEditInput() {
-    if (!this.editInputEl || !this.selectedNodeId)
-      return;
-    const node = this.findNodeById(this.mindMapData.root, this.selectedNodeId);
-    if (node)
-      this.positionEditInput(this.editInputEl, node);
-  }
-  scrollSelectionIntoView() {
-    if (this.selectedNodeId)
-      this.ensureNodeInView(this.selectedNodeId);
-  }
-  /** Pan just enough so the node fits in the visible map pane (uses live DOM bounds). */
-  ensureNodeInView(nodeId) {
-    var _a, _b, _c;
-    if (!this.svgContainerEl || !this.g)
-      return;
-    const padding = 24;
-    const containerRect = this.svgContainerEl.getBoundingClientRect();
-    const viewLeft = padding;
-    const viewTop = padding;
-    const viewRight = containerRect.width - padding;
-    const viewBottom = containerRect.height - padding;
-    const viewInnerW = viewRight - viewLeft;
-    const viewInnerH = viewBottom - viewTop;
-    let left;
-    let top;
-    let right;
-    let bottom;
-    const nodeEl = (_a = this.svg) == null ? void 0 : _a.querySelector(`[data-node-id="${nodeId}"]`);
-    if (nodeEl instanceof SVGGElement) {
-      const nodeRect = nodeEl.getBoundingClientRect();
-      left = nodeRect.left - containerRect.left;
-      top = nodeRect.top - containerRect.top;
-      right = nodeRect.right - containerRect.left;
-      bottom = nodeRect.bottom - containerRect.top;
-    } else {
-      const node = this.findNodeById(this.mindMapData.root, nodeId);
-      if (!node)
-        return;
-      const nodeWidth = this.getNodeWidth(node.text);
-      const extraRight = node.children.length > 0 ? 26 : 0;
-      left = this.panX + ((_b = node.x) != null ? _b : 0) * this.zoom;
-      top = this.panY + ((_c = node.y) != null ? _c : 0) * this.zoom;
-      right = left + (nodeWidth + extraRight) * this.zoom;
-      bottom = top + _MindMapView.NODE_HEIGHT * this.zoom;
+  // ---------------------------------------------------------------- keyboard
+  onWindowKeyDown(e) {
+    var _a, _b;
+    if (this.app.workspace.getActiveViewOfType(_MindMapView) !== this) return;
+    if (e.defaultPrevented || e.isComposing || this.edit || this.isUnreadable) return;
+    if (Date.now() < this.suppressHotkeysUntil) return;
+    const target = targetElement(e);
+    if (target) {
+      const inMap = (_b = (_a = this.svgContainerEl) == null ? void 0 : _a.contains(target)) != null ? _b : false;
+      if (!inMap && target !== target.doc.body) return;
+      if (target.closest("input, textarea, select, [contenteditable='true'], .mindmap-control-btn")) return;
     }
-    let dx = 0;
-    let dy = 0;
-    const nodeW = right - left;
-    const nodeH = bottom - top;
-    if (nodeW <= viewInnerW) {
-      if (left < viewLeft)
-        dx = viewLeft - left;
-      else if (right > viewRight)
-        dx = viewRight - right;
-    } else {
-      dx = viewLeft - left;
-    }
-    if (nodeH <= viewInnerH) {
-      if (top < viewTop)
-        dy = viewTop - top;
-      else if (bottom > viewBottom)
-        dy = viewBottom - bottom;
-    } else {
-      dy = viewTop - top;
-    }
-    if (dx === 0 && dy === 0)
-      return;
-    this.panX += dx;
-    this.panY += dy;
-    this.g.setAttribute("transform", `translate(${this.panX}, ${this.panY}) scale(${this.zoom})`);
-    this.repositionActiveEditInput();
+    if (this.containerEl.doc.querySelector(".modal-container, .menu")) return;
+    this.handleKeyDown(e);
   }
   handleKeyDown(e) {
-    var _a, _b;
-    if (this.isNodeTextEditActive()) {
-      return;
+    const action = this.findKeyAction(e);
+    if (!action) return;
+    e.preventDefault();
+    action();
+  }
+  findKeyAction(e) {
+    const key = mainKey(e);
+    const hasCommand = e.ctrlKey || e.metaKey;
+    if (hasCommand && !e.altKey) {
+      if (key === "Z") return e.shiftKey ? () => this.redo() : () => this.undo();
+      if (key === "Y" && !e.shiftKey) return () => this.redo();
     }
-    if (this.editInputEl && document.activeElement !== this.editInputEl) {
-      this.teardownEditInput();
-    } else if (this.isEditing && !this.editInputEl) {
-      this.isEditing = false;
-    }
-    if (((_a = document.activeElement) == null ? void 0 : _a.tagName) === "INPUT" || ((_b = document.activeElement) == null ? void 0 : _b.tagName) === "TEXTAREA") {
-      return;
-    }
-    if (!this.selectedNodeId)
-      return;
+    if (key === "F2") return () => this.renameFile();
     const nodeId = this.selectedNodeId;
-    const hotkeys = this.settings.hotkeys;
-    const modifiers = [];
-    if (e.ctrlKey || e.metaKey)
-      modifiers.push("Ctrl");
-    if (e.shiftKey)
-      modifiers.push("Shift");
-    if (e.altKey)
-      modifiers.push("Alt");
-    const key = e.key;
-    const fullKey = (modifiers.length > 0 ? modifiers.join("+") + "+" : "") + key;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
-      e.preventDefault();
-      this.undo();
-      return;
+    const { hotkeys } = this.settings;
+    const actions = [
+      [hotkeys.addChild, () => this.addChildNode(nodeId)],
+      [hotkeys.addSibling, () => this.addSiblingNode(nodeId)],
+      [hotkeys.delete, () => this.deleteNode(nodeId)],
+      [hotkeys.rename, () => this.editNode(nodeId)],
+      [hotkeys.reorderUp, () => this.reorderSelection(-1)],
+      [hotkeys.reorderDown, () => this.reorderSelection(1)],
+      [hotkeys.promote, () => this.moveLevel("up", hotkeys.promote)],
+      [hotkeys.demote, () => this.moveLevel("down", hotkeys.demote)],
+      [hotkeys.searchNote, () => this.openNoteSearch()],
+      [hotkeys.createNote, () => void this.createNoteFromNode()],
+      [hotkeys.openNote, () => void this.openLinkedNote(nodeId)],
+      [hotkeys.toggleCollapse, () => this.toggleCollapse(this.selectedNodeIds)]
+    ];
+    for (const [hotkey, action] of actions) {
+      if (matchesHotkey(e, hotkey)) return action;
     }
-    const matches = (configKey) => {
-      if (!configKey)
-        return false;
-      const normalizedKey = key === " " ? "Space" : key;
-      if (configKey === fullKey)
-        return true;
-      if (configKey === normalizedKey && modifiers.length === 0)
-        return true;
-      const parts = configKey.split("+");
-      const configModifiers = parts.slice(0, -1);
-      const configMainKey = parts[parts.length - 1];
-      if (configMainKey.toLowerCase() !== normalizedKey.toLowerCase())
-        return false;
-      if (configModifiers.length !== modifiers.length)
-        return false;
-      return configModifiers.every((m) => modifiers.includes(m));
-    };
-    const isMultiSelect = e.ctrlKey || e.metaKey;
-    const isShift = e.shiftKey;
-    if (isShift) {
-      if (key === "ArrowUp") {
-        e.preventDefault();
-        this.reorderNode(-1);
-        return;
-      }
-      if (key === "ArrowDown") {
-        e.preventDefault();
-        this.reorderNode(1);
-        return;
-      }
-      if (key === "ArrowLeft") {
-        e.preventDefault();
-        this.promoteNode();
-        return;
-      }
-      if (key === "ArrowRight") {
-        e.preventDefault();
-        this.demoteNode();
-        return;
-      }
+    if (key === "Backspace" && !hasCommand && !e.shiftKey && !e.altKey && hotkeys.delete === "Delete") {
+      return () => this.deleteNode(nodeId);
     }
-    if (key === "ArrowUp" || key === "ArrowDown" || key === "ArrowLeft" || key === "ArrowRight") {
-      e.preventDefault();
-      if (this.isRadialLayout()) {
-        this.navigateRadial(key, isMultiSelect);
-      } else if (key === "ArrowUp") {
-        this.navigateSibling(-1, isMultiSelect);
-      } else if (key === "ArrowDown") {
-        this.navigateSibling(1, isMultiSelect);
-      } else if (key === "ArrowLeft") {
-        this.navigateParent(isMultiSelect);
-      } else if (key === "ArrowRight") {
-        this.navigateChild(isMultiSelect);
-      }
-      return;
-    }
-    if (matches(hotkeys.addChild)) {
-      e.preventDefault();
-      this.addChildNode(nodeId);
-    } else if (matches(hotkeys.addSibling)) {
-      e.preventDefault();
-      this.addSiblingNode(nodeId);
-    } else if (matches(hotkeys.delete) || key === "Backspace" && hotkeys.delete === "Delete") {
-      e.preventDefault();
-      this.deleteNode(nodeId);
-    } else if (matches(hotkeys.rename)) {
-      e.preventDefault();
-      const node = this.findNodeById(this.mindMapData.root, nodeId);
-      if (node)
-        this.editNode(node);
-    } else if (matches(hotkeys.reorderUp)) {
-      e.preventDefault();
-      this.reorderNode(-1);
-    } else if (matches(hotkeys.reorderDown)) {
-      e.preventDefault();
-      this.reorderNode(1);
-    } else if (matches(hotkeys.promote)) {
-      e.preventDefault();
-      this.promoteNode();
-    } else if (matches(hotkeys.demote)) {
-      e.preventDefault();
-      this.demoteNode();
-    } else if (matches(hotkeys.searchNote)) {
-      e.preventDefault();
-      this.openNoteSearch();
-    } else if (matches(hotkeys.createNote)) {
-      e.preventDefault();
-      void this.createNoteFromNode();
-    } else if (matches(hotkeys.openNote)) {
-      e.preventDefault();
-      void this.openLinkedNote();
-    } else if (matches(hotkeys.toggleCollapse)) {
-      e.preventDefault();
-      this.toggleCollapse();
-    }
+    if (key === "ArrowUp") return () => this.navigateSibling(-1, hasCommand);
+    if (key === "ArrowDown") return () => this.navigateSibling(1, hasCommand);
+    if (key === "ArrowLeft") return () => this.navigateSideways("left", hasCommand);
+    if (key === "ArrowRight") return () => this.navigateSideways("right", hasCommand);
+    return null;
   }
-  toggleCollapse() {
-    if (this.selectedNodeIds.size === 0)
-      return;
-    this.pushHistory();
-    let changed = false;
-    this.selectedNodeIds.forEach((id) => {
-      const node = this.findNodeById(this.mindMapData.root, id);
-      if (node && node.children.length > 0) {
-        node.collapsed = !node.collapsed;
-        changed = true;
-      }
-    });
-    if (changed) {
-      this.render();
-      void this.saveMindMap(true);
-    }
-  }
-  getNodeDepth(nodeId) {
-    if (nodeId === "root")
-      return 0;
-    let depth = 0;
-    let currentId = nodeId;
-    while (currentId !== "root") {
-      const parent = this.findParentNode(this.mindMapData.root, currentId);
-      if (!parent)
-        return -1;
-      currentId = parent.id;
-      depth++;
-    }
-    return depth;
-  }
-  /** True when the node is rendered (every ancestor expanded). */
-  isNodeDisplayed(nodeId) {
-    if (nodeId === "root")
-      return true;
-    const parent = this.findParentNode(this.mindMapData.root, nodeId);
-    if (!parent)
-      return false;
-    if (parent.collapsed)
-      return false;
-    return this.isNodeDisplayed(parent.id);
-  }
-  /** All visible nodes at a given tree depth, in on-screen top-to-bottom order. */
-  getNodesAtDepth(depth) {
-    const nodes = [];
-    const walk = (node, currentDepth) => {
-      if (currentDepth === depth) {
-        if (node.id !== "root" && this.isNodeDisplayed(node.id)) {
-          nodes.push(node);
-        }
-        return;
-      }
-      if (node.collapsed)
-        return;
-      for (const child of node.children) {
-        walk(child, currentDepth + 1);
-      }
-    };
-    walk(this.mindMapData.root, 0);
-    return nodes.sort((a, b) => {
-      var _a, _b, _c, _d;
-      const ay = (_a = a.y) != null ? _a : 0;
-      const by = (_b = b.y) != null ? _b : 0;
-      if (ay !== by)
-        return ay - by;
-      return ((_c = a.x) != null ? _c : 0) - ((_d = b.x) != null ? _d : 0);
-    });
-  }
-  /**
-   * Radial layout: arrows follow on-screen direction.
-   * Left branch grows leftward, so ← goes to child and → goes to parent.
-   */
-  navigateRadial(key, isMultiSelect = false) {
+  // ---------------------------------------------------------------- selection and navigation
+  sideOf(nodeId) {
     var _a;
-    if (key === "ArrowUp") {
-      this.navigateSibling(-1, isMultiSelect);
-      return;
+    return (_a = this.branchSides.get(nodeId)) != null ? _a : "right";
+  }
+  selectOnly(nodeId) {
+    this.selectedNodeId = nodeId;
+    this.selectedNodeIds.clear();
+    this.selectedNodeIds.add(nodeId);
+  }
+  dropMissingSelection() {
+    var _a;
+    for (const id of this.selectedNodeIds) {
+      if (!findNodeById(this.root, id)) this.selectedNodeIds.delete(id);
     }
-    if (key === "ArrowDown") {
-      this.navigateSibling(1, isMultiSelect);
-      return;
-    }
-    if (this.selectedNodeId === "root") {
-      if (key === "ArrowLeft")
-        this.navigateRootSideChild("left", isMultiSelect);
-      else if (key === "ArrowRight")
-        this.navigateRootSideChild("right", isMultiSelect);
-      return;
-    }
-    const onLeft = this.getBranchSide(
-      (_a = this.findNodeById(this.mindMapData.root, this.selectedNodeId)) != null ? _a : this.mindMapData.root
-    ) === "left";
-    if (key === "ArrowLeft") {
-      if (onLeft)
-        this.navigateChild(isMultiSelect);
-      else
-        this.navigateParent(isMultiSelect);
-    } else if (key === "ArrowRight") {
-      if (onLeft)
-        this.navigateParent(isMultiSelect);
-      else
-        this.navigateChild(isMultiSelect);
+    if (!this.selectedNodeIds.has(this.selectedNodeId)) {
+      this.selectedNodeId = (_a = Array.from(this.selectedNodeIds).pop()) != null ? _a : "root";
+      this.selectedNodeIds.add(this.selectedNodeId);
     }
   }
-  /** From root, move onto the first visible topic on that side (top-most). */
-  navigateRootSideChild(side, isMultiSelect = false) {
-    this.layoutMindMap();
-    const children = this.mindMapData.root.children.filter((c) => side === "left" ? c.side === "left" : c.side !== "left").slice().sort((a, b) => {
+  updateSelectionStyles() {
+    for (const [id, { rect }] of this.nodeElements) {
+      rect.classList.toggle("is-selected", this.selectedNodeIds.has(id));
+    }
+  }
+  toggleInSelection(nodeId) {
+    if (!this.selectedNodeIds.has(nodeId)) {
+      this.selectedNodeIds.add(nodeId);
+      this.selectedNodeId = nodeId;
+    } else if (this.selectedNodeIds.size > 1) {
+      this.selectedNodeIds.delete(nodeId);
+      this.dropMissingSelection();
+    }
+    this.updateSelectionStyles();
+  }
+  goTo(node, extendSelection) {
+    if (!node) return;
+    if (extendSelection) {
+      this.selectedNodeIds.add(node.id);
+      this.selectedNodeId = node.id;
+    } else {
+      this.selectOnly(node.id);
+    }
+    this.updateSelectionStyles();
+    this.ensureNodeInView(node.id);
+  }
+  topToBottom(nodes) {
+    return nodes.slice().sort((a, b) => {
       var _a, _b, _c, _d;
       return ((_a = a.y) != null ? _a : 0) - ((_b = b.y) != null ? _b : 0) || ((_c = a.x) != null ? _c : 0) - ((_d = b.x) != null ? _d : 0);
     });
-    if (children.length === 0)
-      return;
-    this.selectedNodeId = children[0].id;
-    if (!isMultiSelect) {
-      this.selectedNodeIds.clear();
-    }
-    this.selectedNodeIds.add(this.selectedNodeId);
-    this.render();
-    this.ensureNodeInView(this.selectedNodeId);
   }
-  navigateSibling(direction, isMultiSelect = false) {
+  navigateSideways(direction, extendSelection) {
     var _a;
-    if (!this.selectedNodeId)
+    const node = findNodeById(this.root, this.selectedNodeId);
+    if (!node) return;
+    const isRoot = node === this.root;
+    const outward = isRoot ? this.isRadial || direction === "right" : this.sideOf(node.id) === direction;
+    if (!outward) {
+      this.goTo((_a = findParentNode(this.root, node.id)) != null ? _a : void 0, extendSelection);
       return;
-    this.layoutMindMap();
+    }
+    if (node.collapsed) return;
+    const children = isRoot && this.isRadial ? node.children.filter((c) => this.sideOf(c.id) === direction) : node.children;
+    this.goTo(this.topToBottom(children)[0], extendSelection);
+  }
+  navigateSibling(direction, extendSelection) {
+    var _a;
     if (this.selectedNodeId === "root") {
-      const children = this.mindMapData.root.children.slice().sort((a, b) => {
-        var _a2, _b, _c, _d;
-        return ((_a2 = a.y) != null ? _a2 : 0) - ((_b = b.y) != null ? _b : 0) || ((_c = a.x) != null ? _c : 0) - ((_d = b.x) != null ? _d : 0);
-      });
-      if (children.length === 0)
-        return;
-      const target = direction > 0 ? children[0] : children[children.length - 1];
-      this.selectedNodeId = target.id;
-      if (!isMultiSelect) {
-        this.selectedNodeIds.clear();
-      }
-      this.selectedNodeIds.add(this.selectedNodeId);
-      this.render();
-      this.ensureNodeInView(this.selectedNodeId);
+      if (this.root.collapsed) return;
+      const children = this.topToBottom(this.root.children);
+      this.goTo(direction > 0 ? children[0] : children[children.length - 1], extendSelection);
       return;
     }
-    const parent = this.findParentNode(this.mindMapData.root, this.selectedNodeId);
-    if (parent) {
-      let siblings = parent.children.slice();
-      if (parent.id === "root" && this.isRadialLayout()) {
-        const side = this.getBranchSide(
-          (_a = this.findNodeById(this.mindMapData.root, this.selectedNodeId)) != null ? _a : this.mindMapData.root
-        );
-        siblings = siblings.filter(
-          (c) => side === "left" ? c.side === "left" : c.side !== "left"
-        );
-      }
-      siblings.sort((a, b) => {
-        var _a2, _b, _c, _d;
-        return ((_a2 = a.y) != null ? _a2 : 0) - ((_b = b.y) != null ? _b : 0) || ((_c = a.x) != null ? _c : 0) - ((_d = b.x) != null ? _d : 0);
-      });
-      const index2 = siblings.findIndex((n) => n.id === this.selectedNodeId);
-      if (index2 >= 0) {
-        const nextIndex2 = index2 + direction;
-        if (nextIndex2 >= 0 && nextIndex2 < siblings.length) {
-          this.selectedNodeId = siblings[nextIndex2].id;
-          if (!isMultiSelect) {
-            this.selectedNodeIds.clear();
-          }
-          this.selectedNodeIds.add(this.selectedNodeId);
-          this.render();
-          this.ensureNodeInView(this.selectedNodeId);
-          return;
-        }
-      }
-    }
-    const depth = this.getNodeDepth(this.selectedNodeId);
-    if (depth < 0)
-      return;
-    const peers = this.getNodesAtDepth(depth);
-    const index = peers.findIndex((n) => n.id === this.selectedNodeId);
-    if (index < 0)
-      return;
-    const nextIndex = index + direction;
-    if (nextIndex < 0 || nextIndex >= peers.length)
-      return;
-    this.selectedNodeId = peers[nextIndex].id;
-    if (!isMultiSelect) {
-      this.selectedNodeIds.clear();
-    }
-    this.selectedNodeIds.add(this.selectedNodeId);
-    this.render();
-    this.ensureNodeInView(this.selectedNodeId);
-  }
-  navigateParent(isMultiSelect = false) {
-    if (!this.selectedNodeId || this.selectedNodeId === "root")
-      return;
-    const parent = this.findParentNode(this.mindMapData.root, this.selectedNodeId);
-    if (parent) {
-      this.selectedNodeId = parent.id;
-      if (!isMultiSelect) {
-        this.selectedNodeIds.clear();
-      }
-      this.selectedNodeIds.add(this.selectedNodeId);
-      this.render();
-      this.ensureNodeInView(this.selectedNodeId);
-    }
-  }
-  navigateChild(isMultiSelect = false) {
-    if (!this.selectedNodeId)
-      return;
-    const node = this.findNodeById(this.mindMapData.root, this.selectedNodeId);
-    if (node && node.children.length > 0 && !node.collapsed) {
-      this.layoutMindMap();
-      const children = node.children.slice().sort((a, b) => {
-        var _a, _b, _c, _d;
-        return ((_a = a.y) != null ? _a : 0) - ((_b = b.y) != null ? _b : 0) || ((_c = a.x) != null ? _c : 0) - ((_d = b.x) != null ? _d : 0);
-      });
-      this.selectedNodeId = children[0].id;
-      if (!isMultiSelect) {
-        this.selectedNodeIds.clear();
-      }
-      this.selectedNodeIds.add(this.selectedNodeId);
-      this.render();
-      this.ensureNodeInView(this.selectedNodeId);
-    }
-  }
-  reorderNode(direction) {
-    if (this.selectedNodeIds.size === 0 || this.selectedNodeIds.has("root"))
-      return;
-    const firstId = this.selectedNodeIds.values().next().value;
-    const parent = this.findParentNode(this.mindMapData.root, firstId);
-    if (parent) {
-      this.pushHistory();
-      const sortedIds = Array.from(this.selectedNodeIds).sort((a, b) => {
-        return parent.children.findIndex((n) => n.id === a) - parent.children.findIndex((n) => n.id === b);
-      });
-      if (direction === -1) {
-        for (const id of sortedIds) {
-          const index = parent.children.findIndex((n) => n.id === id);
-          if (index > 0) {
-            const targetIndex = index - 1;
-            if (!this.selectedNodeIds.has(parent.children[targetIndex].id)) {
-              const [moved] = parent.children.splice(index, 1);
-              parent.children.splice(targetIndex, 0, moved);
-            }
-          }
-        }
-      } else {
-        for (const id of sortedIds.reverse()) {
-          const index = parent.children.findIndex((n) => n.id === id);
-          if (index < parent.children.length - 1) {
-            const targetIndex = index + 1;
-            if (!this.selectedNodeIds.has(parent.children[targetIndex].id)) {
-              const [moved] = parent.children.splice(index, 1);
-              parent.children.splice(targetIndex, 0, moved);
-            }
-          }
-        }
-      }
-      this.render();
-      this.scrollSelectionIntoView();
-      void this.saveMindMap(true);
-    }
-  }
-  promoteNode() {
-    if (this.selectedNodeIds.size === 0 || this.selectedNodeIds.has("root"))
-      return;
-    const firstId = this.selectedNodeIds.values().next().value;
-    const parent = this.findParentNode(this.mindMapData.root, firstId);
-    if (!parent || parent.id === "root")
-      return;
-    const grandParent = this.findParentNode(this.mindMapData.root, parent.id);
-    if (grandParent) {
-      this.pushHistory();
-      const sortedIds = Array.from(this.selectedNodeIds).sort((a, b) => {
-        return parent.children.findIndex((n) => n.id === a) - parent.children.findIndex((n) => n.id === b);
-      });
-      const parentIndexInGrandParent = grandParent.children.findIndex((n) => n.id === parent.id);
-      let insertOffset = 1;
-      const inheritSide = grandParent.id === "root" && this.isRadialLayout() ? parent.side === "left" ? "left" : "right" : null;
-      for (const id of sortedIds) {
-        const indexInParent = parent.children.findIndex((n) => n.id === id);
-        const [moved] = parent.children.splice(indexInParent, 1);
-        moved.parent = grandParent.id;
-        if (inheritSide)
-          moved.side = inheritSide;
-        grandParent.children.splice(parentIndexInGrandParent + insertOffset, 0, moved);
-        insertOffset++;
-      }
-      this.render();
-      this.scrollSelectionIntoView();
-      void this.saveMindMap(true);
-    }
-  }
-  demoteNode() {
-    if (this.selectedNodeIds.size === 0 || this.selectedNodeIds.has("root"))
-      return;
-    const firstId = this.selectedNodeIds.values().next().value;
-    const parent = this.findParentNode(this.mindMapData.root, firstId);
-    if (parent) {
-      this.pushHistory();
-      const sortedIds = Array.from(this.selectedNodeIds).sort((a, b) => {
-        return parent.children.findIndex((n) => n.id === a) - parent.children.findIndex((n) => n.id === b);
-      });
-      const firstIndex = parent.children.findIndex((n) => n.id === sortedIds[0]);
-      if (firstIndex > 0) {
-        const previousSibling = parent.children[firstIndex - 1];
-        for (const id of sortedIds) {
-          const index = parent.children.findIndex((n) => n.id === id);
-          const [moved] = parent.children.splice(index, 1);
-          moved.parent = previousSibling.id;
-          previousSibling.children.push(moved);
-        }
-        this.render();
-        this.scrollSelectionIntoView();
-        void this.saveMindMap(true);
-      }
-    }
-  }
-  promptImport() {
-    new FileSuggestModal(this.app, (file) => {
-      void this.importMarkdown(file);
-    }).open();
-  }
-  async importMarkdown(file) {
-    const targetFile = file || this.app.workspace.getActiveFile();
-    if (!targetFile)
-      return;
-    let content = await this.app.vault.read(targetFile);
-    content = content.replace(/^---[\s\S]*?---\n?/, "");
-    const lines = content.split("\n");
-    const rootNode = {
-      id: "root",
-      text: targetFile.basename,
-      children: []
+    const parent = findParentNode(this.root, this.selectedNodeId);
+    if (!parent) return;
+    const side = this.sideOf(this.selectedNodeId);
+    const neighbor = (nodes) => {
+      const sorted = this.topToBottom(nodes.filter((n) => this.sideOf(n.id) === side));
+      const index = sorted.findIndex((n) => n.id === this.selectedNodeId);
+      return index < 0 ? void 0 : sorted[index + direction];
     };
-    const stack = [
-      { node: rootNode, level: -1 }
-    ];
-    let lastHeadingLevel = 0;
-    lines.forEach((line, index) => {
-      if (!line.trim())
-        return;
-      let level = -1;
-      let text = "";
-      const headingMatch = line.match(/^(#+)\s+(.*)/);
-      if (headingMatch) {
-        level = headingMatch[1].length;
-        text = headingMatch[2].trim();
-        lastHeadingLevel = level;
-      } else {
-        const listMatch = line.match(/^(\s*)(?:-|\*|\d+\.)\s+(.*)/);
-        if (listMatch) {
-          const indentStr = listMatch[1].replace(/\t/g, "  ");
-          level = lastHeadingLevel + indentStr.length + 1;
-          text = listMatch[2].trim();
-        }
-      }
-      if (level !== -1) {
-        const node = {
-          id: `${Date.now()}-${index}-${Math.random().toString(36).substring(2, 7)}`,
-          text,
-          children: []
-        };
-        while (stack.length > 1 && stack[stack.length - 1].level >= level) {
-          stack.pop();
-        }
-        const parent = stack[stack.length - 1].node;
-        node.parent = parent.id;
-        parent.children.push(node);
-        stack.push({ node, level });
-      }
-    });
-    this.mindMapData.root = rootNode;
-    this.selectedNodeId = rootNode.id;
-    this.selectedNodeIds.clear();
-    this.selectedNodeIds.add(rootNode.id);
-    this.render();
-    void this.saveMindMap(true);
+    this.goTo((_a = neighbor(parent.children)) != null ? _a : neighbor(this.visibleNodesAtDepthOf(this.selectedNodeId)), extendSelection);
   }
-  async ensureFolderExists(folderPath) {
-    if (!folderPath)
-      return;
-    const parts = folderPath.split("/");
-    let currentPath = "";
-    for (const part of parts) {
-      currentPath = currentPath ? `${currentPath}/${part}` : part;
-      const folder = this.app.vault.getAbstractFileByPath(currentPath);
-      if (!folder) {
-        await this.app.vault.createFolder(currentPath);
-      }
+  visibleNodesAtDepthOf(nodeId) {
+    let level = [this.root];
+    while (level.length > 0) {
+      if (level.some((n) => n.id === nodeId)) return level;
+      level = level.flatMap((n) => n.collapsed ? [] : n.children);
     }
+    return [];
   }
-  async exportFullNote() {
-    const rootNode = this.mindMapData.root;
-    const baseFileName = `${rootNode.text.replace(/[/\\?%*:|"<>]/g, "-").trim() || "Untitled"} (Full Note)`;
-    const folder = this.settings.exportFolder;
-    await this.ensureFolderExists(folder);
-    let fileName = `${baseFileName}.md`;
-    let path = folder ? `${folder}/${fileName}` : fileName;
-    let counter = 1;
-    while (await this.app.vault.adapter.exists(path)) {
-      fileName = `${baseFileName} (${counter}).md`;
-      path = folder ? `${folder}/${fileName}` : fileName;
-      counter++;
-    }
-    const markdown = await this.nodeToFullMarkdown(rootNode, 1);
-    try {
-      await this.app.vault.create(path, markdown);
-      new import_obsidian.Notice(`Full mind map exported: ${path}`);
-      const newFile = this.app.vault.getAbstractFileByPath(path);
-      if (newFile instanceof import_obsidian.TFile) {
-        await this.app.workspace.getLeaf("tab").openFile(newFile);
-      }
-    } catch (e) {
-      new import_obsidian.Notice(`Failed to export full note: ${e.message}`);
-    }
-  }
-  async nodeToFullMarkdown(node, level) {
-    const indent = "    ".repeat(level - 1);
-    let md = `${indent}- **${node.text}**
-`;
-    const wikiLinkMatch = node.text.match(/\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/);
-    if (wikiLinkMatch) {
-      const fileName = wikiLinkMatch[1];
-      const file = this.app.metadataCache.getFirstLinkpathDest(fileName, "");
-      if (file instanceof import_obsidian.TFile) {
-        let content = await this.app.vault.read(file);
-        if (this.settings.stripMetadata) {
-          content = content.replace(/^---\n([\s\S]*?)\n---\n/, "");
-        }
-        const contentLines = content.split("\n").map((line) => {
-          const trimmedLine = line.trim();
-          if (trimmedLine.startsWith("#")) {
-            const cleanHeader = trimmedLine.replace(/^#+\s*/, "");
-            return `${indent}    **\u25C8 ${cleanHeader}**`;
-          }
-          return `${indent}    ${line}`;
-        }).join("\n");
-        md += `${contentLines}
-`;
-      }
-    }
-    for (const child of node.children) {
-      md += await this.nodeToFullMarkdown(child, level + 1);
-    }
-    return md;
-  }
-  async exportMarkdown() {
-    const rootNode = this.mindMapData.root;
-    const baseFileName = (rootNode.text.replace(/[/\\?%*:|"<>]/g, "-").trim() || "Untitled ObsiMap") + " (Outline)";
-    const folder = this.settings.exportFolder;
-    await this.ensureFolderExists(folder);
-    let fileName = `${baseFileName}.md`;
-    let path = folder ? `${folder}/${fileName}` : fileName;
-    let counter = 1;
-    while (await this.app.vault.adapter.exists(path)) {
-      fileName = `${baseFileName} (${counter}).md`;
-      path = folder ? `${folder}/${fileName}` : fileName;
-      counter++;
-    }
-    let markdown = "";
-    rootNode.children.forEach((child) => {
-      markdown += this.nodeToMarkdown(child, 1);
-    });
-    try {
-      await this.app.vault.create(path, markdown);
-      new import_obsidian.Notice(`Mind map exported as a new file: ${path}`);
-      const newFile = this.app.vault.getAbstractFileByPath(path);
-      if (newFile instanceof import_obsidian.TFile) {
-        await this.app.workspace.getLeaf("tab").openFile(newFile);
-      }
-    } catch (e) {
-      new import_obsidian.Notice(`Failed to export: ${e.message}`);
-      console.error(e);
-    }
-  }
-  nodeToMarkdown(node, level) {
-    const indent = "    ".repeat(level - 1);
-    let md = `${indent}- ${node.text}
-`;
-    node.children.forEach((child) => {
-      md += this.nodeToMarkdown(child, level + 1);
-    });
-    return md;
-  }
-  addChildNode(parentId, text) {
-    var _a;
-    const isInitial = text === void 0;
-    const actualText = isInitial ? "" : text;
-    const parent = this.findNodeById(this.mindMapData.root, parentId);
-    if (parent) {
+  // ---------------------------------------------------------------- editing the tree
+  addChildNode(parentId, text, rootSide) {
+    this.insertNode(text, "New child", (node) => {
+      const parent = findNodeById(this.root, parentId);
+      if (!parent) return false;
+      node.parent = parent.id;
+      if (parent === this.root && this.isRadial) node.side = rootSide != null ? rootSide : pickBalancedSide(parent.children);
       parent.collapsed = false;
-      this.pushHistory();
-      const newNode = {
-        id: Date.now().toString(),
-        text: actualText,
-        children: [],
-        parent: parentId
-      };
-      if (parentId === "root" && this.isRadialLayout()) {
-        newNode.side = (_a = this.pendingRootDropSide) != null ? _a : this.pickBalancedSide(parent.children);
-        this.pendingRootDropSide = null;
-      }
-      parent.children.push(newNode);
-      this.selectedNodeId = newNode.id;
-      this.selectedNodeIds.clear();
-      this.selectedNodeIds.add(this.selectedNodeId);
-      this.render();
-      this.scrollSelectionIntoView();
-      if (isInitial) {
-        this.editNode(newNode, "New child");
-      } else {
-        void this.saveMindMap(true);
-      }
-    }
+      parent.children.push(node);
+      return true;
+    });
   }
-  addSiblingNode(nodeId, text) {
-    if (nodeId === "root")
-      return;
-    const isInitial = text === void 0;
-    const actualText = isInitial ? "" : text;
-    const parent = this.findParentNode(this.mindMapData.root, nodeId);
-    if (parent) {
-      this.pushHistory();
-      const newNode = {
-        id: Date.now().toString(),
-        text: actualText,
-        children: [],
-        parent: parent.id
-      };
-      if (parent.id === "root" && this.isRadialLayout()) {
-        const sibling = this.findNodeById(this.mindMapData.root, nodeId);
-        newNode.side = (sibling == null ? void 0 : sibling.side) === "left" ? "left" : "right";
-      }
+  addSiblingNode(nodeId, text, position = "below") {
+    this.insertNode(text, "New sibling", (node) => {
+      const parent = findParentNode(this.root, nodeId);
+      if (!parent) return false;
       const index = parent.children.findIndex((n) => n.id === nodeId);
-      parent.children.splice(index + 1, 0, newNode);
-      this.selectedNodeId = newNode.id;
-      this.selectedNodeIds.clear();
-      this.selectedNodeIds.add(this.selectedNodeId);
-      this.render();
-      this.scrollSelectionIntoView();
-      if (isInitial) {
-        this.editNode(newNode, "New sibling");
-      } else {
-        void this.saveMindMap(true);
-      }
+      node.parent = parent.id;
+      if (parent === this.root && this.isRadial) node.side = this.sideOf(nodeId);
+      parent.children.splice(position === "above" ? index : index + 1, 0, node);
+      return true;
+    });
+  }
+  /** Without a text the new node opens for typing; naming it is part of the same undo step. */
+  insertNode(text, fallbackText, place) {
+    const node = { id: createNodeId(), text: text != null ? text : "", children: [] };
+    const insert = () => {
+      if (!place(node)) return false;
+      this.selectOnly(node.id);
+      return true;
+    };
+    if (text !== void 0) {
+      this.mutate(insert);
+      return;
     }
+    if (this.isUnreadable) return;
+    const before = this.snapshot();
+    if (!insert()) return;
+    this.render();
+    this.openEditor(node, { before, fallbackText });
   }
   deleteNode(nodeId) {
-    if (nodeId === "root" || this.selectedNodeIds.has("root"))
-      return;
-    const idsToDelete = this.selectedNodeIds.has(nodeId) ? Array.from(this.selectedNodeIds) : [nodeId];
-    let parent = null;
-    this.pushHistory();
-    for (const id of idsToDelete) {
-      const p = this.findParentNode(this.mindMapData.root, id);
-      if (p) {
-        parent = p;
-        p.children = p.children.filter((n) => n.id !== id);
-      }
-    }
-    if (parent) {
-      this.selectedNodeId = parent.id;
-      this.selectedNodeIds.clear();
-      this.selectedNodeIds.add(parent.id);
-    } else {
-      this.selectedNodeId = "root";
-      this.selectedNodeIds.clear();
-      this.selectedNodeIds.add("root");
-    }
-    this.render();
-    void this.saveMindMap(true);
-  }
-  findNodeById(node, id) {
-    if (node.id === id)
-      return node;
-    for (const child of node.children) {
-      const found = this.findNodeById(child, id);
-      if (found)
-        return found;
-    }
-    return null;
-  }
-  findParentNode(node, childId) {
-    for (const child of node.children) {
-      if (child.id === childId)
-        return node;
-      const parent = this.findParentNode(child, childId);
-      if (parent)
-        return parent;
-    }
-    return null;
-  }
-  selectNode(nodeId, isMultiSelect, shouldRender = true) {
-    if (isMultiSelect) {
-      const currentParent = this.findParentNode(this.mindMapData.root, nodeId);
-      if (this.selectedNodeIds.size > 0) {
-        const firstId = this.selectedNodeIds.values().next().value;
-        const firstParent = this.findParentNode(this.mindMapData.root, firstId);
-        if ((firstParent == null ? void 0 : firstParent.id) === (currentParent == null ? void 0 : currentParent.id)) {
-          if (this.selectedNodeIds.has(nodeId)) {
-            this.selectedNodeIds.delete(nodeId);
-          } else {
-            this.selectedNodeIds.add(nodeId);
-          }
-        } else {
-          this.selectedNodeIds.clear();
-          this.selectedNodeIds.add(nodeId);
-        }
-      } else {
-        this.selectedNodeIds.add(nodeId);
-      }
-    } else {
-      this.selectedNodeId = nodeId;
-      this.selectedNodeIds.clear();
-      this.selectedNodeIds.add(nodeId);
-    }
-    if (shouldRender)
-      this.render();
-  }
-  openNodeContextMenu(node, x, y) {
-    this.selectNode(node.id, false);
-    const menu = new import_obsidian.Menu();
-    if (node.id !== "root") {
-      menu.addItem((item) => {
-        item.setTitle("Add sibling").setIcon("plus-with-circle").onClick(() => {
-          this.addSiblingNode(node.id);
-        });
-      });
-    }
-    menu.addItem((item) => {
-      item.setTitle("Add child").setIcon("plus").onClick(() => {
-        this.addChildNode(node.id);
-      });
-    });
-    if (node.id !== "root") {
-      menu.addItem((item) => {
-        item.setTitle("Delete").setIcon("trash").onClick(() => {
-          this.deleteNode(node.id);
-        });
-      });
-    }
-    menu.addSeparator();
-    menu.addItem((item) => {
-      item.setTitle("Rename").setIcon("pencil").onClick(() => {
-        this.pendingContextMenuRename = node;
-      });
-    });
-    menu.addItem((item) => {
-      item.setTitle("Search & link note").setIcon("search").onClick(() => {
-        this.openNoteSearch();
-      });
-    });
-    menu.addItem((item) => {
-      item.setTitle("Create note from node").setIcon("file-plus").onClick(() => {
-        void this.createNoteFromNode();
-      });
-    });
-    menu.addItem((item) => {
-      item.setTitle("Open linked note").setIcon("file-text").onClick(() => {
-        void this.openLinkedNote();
-      });
-    });
-    menu.showAtPosition({ x, y });
-    menu.onHide(() => {
-      window.requestAnimationFrame(() => {
-        if (this.pendingContextMenuRename) {
-          const target = this.pendingContextMenuRename;
-          this.pendingContextMenuRename = null;
-          this.editNode(target);
-          return;
-        }
-        if (!this.isEditing) {
-          this.focusContainer();
-        }
-      });
+    const ids = this.selectedNodeIds.has(nodeId) ? this.selectedNodeIds : [nodeId];
+    this.mutate(() => {
+      const nextId = removeNodes(this.root, ids);
+      if (nextId === null) return false;
+      this.selectOnly(nextId);
+      return true;
     });
   }
-  updateTheme(theme) {
-    const container = this.contentEl;
-    if (container) {
-      container.classList.remove("theme-default", "theme-vibrant", "theme-contrast");
-      container.classList.add(`theme-${theme}`);
-    }
-    this.render();
+  reorderSelection(direction) {
+    this.mutate(() => reorderNodes(this.root, this.selectedNodeIds, direction, this.isRadial));
   }
-  createGhostNode(node, width) {
-    this.ghostNode = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    this.ghostNode.classList.add("mindmap-ghost-node");
-    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-    rect.setAttribute("rx", "20");
-    rect.setAttribute("ry", "20");
-    rect.setAttribute("width", width.toString());
-    rect.setAttribute("height", "40");
-    rect.setAttribute("fill", "var(--interactive-accent)");
-    rect.setAttribute("stroke", "var(--interactive-accent)");
-    rect.setAttribute("stroke-width", "2");
-    const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
-    text.setAttribute("x", (width / 2).toString());
-    text.setAttribute("y", "25");
-    text.setAttribute("text-anchor", "middle");
-    text.classList.add("mindmap-node-text");
-    text.textContent = node.text.length > 20 ? node.text.substring(0, 20) + "..." : node.text;
-    this.ghostNode.appendChild(rect);
-    this.ghostNode.appendChild(text);
-    this.g.appendChild(this.ghostNode);
-  }
-  clientToMap(clientX, clientY) {
-    const svgRect = this.svg.getBoundingClientRect();
-    return {
-      x: (clientX - svgRect.left - this.panX) / this.zoom,
-      y: (clientY - svgRect.top - this.panY) / this.zoom
-    };
-  }
-  resolveDropMode(node, relativeX, relativeY, width, height = _MindMapView.NODE_HEIGHT) {
-    if (node.id === "root") {
-      if (this.isRadialLayout()) {
-        if (relativeX > width * 0.6) {
-          this.pendingRootDropSide = "right";
-          return "child";
-        }
-        if (relativeX < width * 0.4) {
-          this.pendingRootDropSide = "left";
-          return "child";
-        }
-        return "replace";
-      }
-      if (relativeX > width * 0.6)
-        return "child";
-      return "replace";
-    }
-    const growsLeft = this.isRadialLayout() && this.getBranchSide(node) === "left";
-    if (relativeY < height * 0.3)
-      return "above";
-    if (relativeY > height * 0.7)
-      return "below";
-    if (growsLeft ? relativeX < width * 0.28 : relativeX > width * 0.72)
-      return "child";
-    return "replace";
-  }
-  getDropModeForPoint(node, mapX, mapY) {
-    var _a, _b;
-    const width = this.getNodeWidth(node.text);
-    const nx = (_a = node.x) != null ? _a : 0;
-    const ny = (_b = node.y) != null ? _b : 0;
-    const height = _MindMapView.NODE_HEIGHT;
-    const relX = mapX - nx;
-    const relY = mapY - ny;
-    const gap = _MindMapView.SIBLING_DROP_GAP;
-    const branchGap = _MindMapView.BRANCH_GAP;
-    const growsLeft = this.isRadialLayout() && this.getBranchSide(node) === "left";
-    if (node.id !== "root") {
-      if (relX >= 0 && relX <= width) {
-        if (relY >= -gap && relY < 0)
-          return "above";
-        if (relY > height && relY <= height + gap)
-          return "below";
-      }
-    }
-    if (relX >= 0 && relX <= width && relY >= 0 && relY <= height) {
-      return this.resolveDropMode(node, relX, relY, width, height);
-    }
-    if (node.id === "root" && this.isRadialLayout()) {
-      if (relX >= -branchGap && relX < 0 && relY >= 0 && relY <= height) {
-        this.pendingRootDropSide = "left";
-        return "child";
-      }
-      if (relX > width && relX <= width + branchGap && relY >= 0 && relY <= height) {
-        this.pendingRootDropSide = "right";
-        return "child";
-      }
-    } else if (growsLeft) {
-      if (relX >= -branchGap && relX < 0 && relY >= 0 && relY <= height) {
-        return "child";
-      }
-    } else if (relX > width && relX <= width + branchGap && relY >= 0 && relY <= height) {
-      return "child";
-    }
-    return null;
-  }
-  findDropTargetAt(clientX, clientY, excludeNodeId) {
-    const { x: mapX, y: mapY } = this.clientToMap(clientX, clientY);
-    let best = null;
-    const visit = (node) => {
-      var _a, _b;
-      if (excludeNodeId) {
-        if (node.id === excludeNodeId)
-          return;
-        if (this.isDescendant(excludeNodeId, node))
-          return;
-      }
-      const mode = this.getDropModeForPoint(node, mapX, mapY);
-      if (mode) {
-        const width = this.getNodeWidth(node.text);
-        const cx = ((_a = node.x) != null ? _a : 0) + width / 2;
-        const cy = ((_b = node.y) != null ? _b : 0) + _MindMapView.NODE_HEIGHT / 2;
-        const dist = Math.hypot(mapX - cx, mapY - cy);
-        if (!best || dist < best.dist) {
-          best = { node, mode, dist };
-        }
-      }
-      if (!node.collapsed) {
-        node.children.forEach(visit);
-      }
-    };
-    visit(this.mindMapData.root);
-    if (!best)
-      return null;
-    return { node: best.node, mode: best.mode };
-  }
-  handleExternalDrop(e, node, dropMode) {
-    var _a, _b, _c;
-    let file = null;
-    const dragManager = this.app.dragManager;
-    if (dragManager) {
-      const context = dragManager.viewDragContext || dragManager.activeDrag;
-      if ((context == null ? void 0 : context.file) instanceof import_obsidian.TFile) {
-        file = context.file;
-      } else if (((_a = dragManager.draggable) == null ? void 0 : _a.file) instanceof import_obsidian.TFile) {
-        file = dragManager.draggable.file;
-      }
-    }
-    if (!file && e.dataTransfer) {
-      const textData = e.dataTransfer.getData("text/plain");
-      if (textData) {
-        let linkPath = textData.replace(/^\[\[/, "").replace(/\]\]$/, "").replace(/^\[.*\]\((.*)\)$/, "$1").split("|")[0].split("#")[0].trim();
-        const abstractFile = this.app.metadataCache.getFirstLinkpathDest(linkPath, ((_b = this.file) == null ? void 0 : _b.path) || "");
-        if (abstractFile instanceof import_obsidian.TFile) {
-          file = abstractFile;
-        } else {
-          const fileByPath = this.app.vault.getAbstractFileByPath(linkPath);
-          if (fileByPath instanceof import_obsidian.TFile) {
-            file = fileByPath;
-          }
-        }
-      }
-    }
-    if (file) {
-      this.insertDroppedText(node, `[[${file.basename}]]`, dropMode);
-    } else {
-      const textData = (_c = e.dataTransfer) == null ? void 0 : _c.getData("text/plain");
-      if (textData && textData.length < 200) {
-        this.insertDroppedText(node, textData, dropMode);
-      }
-    }
-  }
-  insertDroppedText(targetNode, text, dropMode) {
-    if (dropMode === "replace") {
-      this.pushHistory();
-      targetNode.text = text;
-      this.render();
-      void this.saveMindMap(true);
-      return;
-    }
-    if (dropMode === "child") {
-      this.addChildNode(targetNode.id, text);
-      return;
-    }
-    const parent = this.findParentNode(this.mindMapData.root, targetNode.id);
-    if (!parent)
-      return;
-    this.pushHistory();
-    const newNode = {
-      id: `${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      text,
-      children: [],
-      parent: parent.id
-    };
-    if (parent.id === "root" && this.isRadialLayout()) {
-      newNode.side = targetNode.side === "left" ? "left" : "right";
-    }
-    const targetIndex = parent.children.findIndex((n) => n.id === targetNode.id);
-    const insertIndex = dropMode === "above" ? targetIndex : targetIndex + 1;
-    parent.children.splice(insertIndex, 0, newNode);
-    this.selectedNodeId = newNode.id;
-    this.selectedNodeIds.clear();
-    this.selectedNodeIds.add(newNode.id);
-    this.render();
-    this.scrollSelectionIntoView();
-    void this.saveMindMap(true);
-  }
-  updateDragTarget(mapX, mapY) {
-    if (!this.draggedNodeId)
-      return;
-    const svgRect = this.svg.getBoundingClientRect();
-    const clientX = svgRect.left + this.panX + mapX * this.zoom;
-    const clientY = svgRect.top + this.panY + mapY * this.zoom;
-    const target = this.findDropTargetAt(clientX, clientY, this.draggedNodeId);
-    if (target) {
-      if (this.dragTargetNodeId !== target.node.id || this.dragDropMode !== target.mode) {
-        this.dragTargetNodeId = target.node.id;
-        this.dragDropMode = target.mode;
-        this.updateVisualIndicators();
-      }
-    } else if (this.dragTargetNodeId) {
-      this.dragTargetNodeId = null;
-      this.dragDropMode = null;
-      this.updateVisualIndicators();
-    }
-  }
-  updateVisualIndicators() {
-    this.svg.querySelectorAll(".drag-indicator-line").forEach((el) => {
-      el.classList.remove("is-visible");
-    });
-    this.svg.querySelectorAll(".mindmap-node-rect").forEach((el) => {
-      el.classList.remove("drag-target", "replace-target");
-    });
-    if (this.dragTargetNodeId && this.dragDropMode) {
-      const nodeG = this.svg.querySelector(`[data-node-id="${this.dragTargetNodeId}"]`);
-      if (nodeG) {
-        const rect = nodeG.querySelector(".mindmap-node-rect");
-        if (this.dragDropMode === "child") {
-          if (rect)
-            rect.classList.add("drag-target");
-          const indicator = nodeG.querySelector(".indicator-child");
-          if (indicator instanceof SVGElement)
-            indicator.classList.add("is-visible");
-        } else if (this.dragDropMode === "above") {
-          const indicator = nodeG.querySelector(".indicator-above");
-          if (indicator instanceof SVGElement)
-            indicator.classList.add("is-visible");
-        } else if (this.dragDropMode === "below") {
-          const indicator = nodeG.querySelector(".indicator-below");
-          if (indicator instanceof SVGElement)
-            indicator.classList.add("is-visible");
-        } else if (this.dragDropMode === "replace") {
-          if (rect)
-            rect.classList.add("replace-target");
-        }
-      }
-    }
-  }
-  isDescendant(parentId, node) {
-    let current = this.findParentNode(this.mindMapData.root, node.id);
-    while (current) {
-      if (current.id === parentId)
-        return true;
-      current = this.findParentNode(this.mindMapData.root, current.id);
-    }
-    return false;
-  }
-  moveNode(nodeId, targetId, mode) {
-    var _a;
-    const idsToMove = this.selectedNodeIds.has(nodeId) ? Array.from(this.selectedNodeIds) : [nodeId];
-    const firstId = idsToMove[0];
-    const oldParent = this.findParentNode(this.mindMapData.root, firstId);
-    if (oldParent) {
-      this.pushHistory();
-      if (mode === "replace" && idsToMove.length === 1) {
-        const node = this.findNodeById(this.mindMapData.root, firstId);
-        const targetNode = this.findNodeById(this.mindMapData.root, targetId);
-        if (node && targetNode) {
-          const tempText = node.text;
-          node.text = targetNode.text;
-          targetNode.text = tempText;
-          this.render();
-          void this.saveMindMap(true);
-        }
-        return;
-      }
-      const nodesToMove = [];
-      for (const id of idsToMove) {
-        const n = this.findNodeById(this.mindMapData.root, id);
-        if (n) {
-          const p = this.findParentNode(this.mindMapData.root, id);
-          if (p) {
-            p.children = p.children.filter((child) => child.id !== id);
-          }
-          nodesToMove.push(n);
-        }
-      }
-      if (mode === "child") {
-        const newParent = this.findNodeById(this.mindMapData.root, targetId);
-        if (newParent) {
-          for (const node of nodesToMove) {
-            node.parent = targetId;
-            if (targetId === "root" && this.isRadialLayout()) {
-              node.side = (_a = this.pendingRootDropSide) != null ? _a : this.pickBalancedSide(newParent.children);
-            } else if (targetId !== "root") {
-              delete node.side;
-            }
-            newParent.children.push(node);
-          }
-        }
-      } else {
-        const targetParent = this.findParentNode(this.mindMapData.root, targetId);
-        if (targetParent) {
-          const targetIndex = targetParent.children.findIndex((n) => n.id === targetId);
-          const insertIndex = mode === "above" ? targetIndex : targetIndex + 1;
-          const targetNode = this.findNodeById(this.mindMapData.root, targetId);
-          for (let i = 0; i < nodesToMove.length; i++) {
-            const node = nodesToMove[i];
-            node.parent = targetParent.id;
-            if (targetParent.id === "root" && this.isRadialLayout()) {
-              node.side = (targetNode == null ? void 0 : targetNode.side) === "left" ? "left" : "right";
-            } else {
-              delete node.side;
-            }
-            targetParent.children.splice(insertIndex + i, 0, node);
-          }
-        }
-      }
-      this.pendingRootDropSide = null;
-      this.render();
-      void this.saveMindMap(true);
-    }
-  }
-  pushHistory() {
-    const state = JSON.stringify(this.mindMapData);
-    if (this.historyStack.length > 0 && this.historyStack[this.historyStack.length - 1] === state)
-      return;
-    this.historyStack.push(state);
-    if (this.historyStack.length > 50)
-      this.historyStack.shift();
-  }
-  undo() {
-    if (this.historyStack.length === 0)
-      return;
-    const prevState = this.historyStack.pop();
-    if (prevState) {
-      const parsed = parseMindMapJson(prevState);
-      if (!parsed)
-        return;
-      this.mindMapData = parsed;
-      this.render();
-      void this.saveMindMap(true);
-      new import_obsidian.Notice("Undo");
-    }
-  }
-  async saveMindMap(isAutoSave = false) {
-    if (this.file) {
-      this.requestSave();
-      if (!isAutoSave)
-        new import_obsidian.Notice("Mind map saved.");
-      return;
-    }
-    if (!isAutoSave) {
-      const rootNode = this.mindMapData.root;
-      const defaultName = rootNode.text.replace(/[/\\?%*:|"<>]/g, "-").trim() || "Untitled";
-      new SaveModal(this.app, defaultName, (fileName) => {
-        void this.performSave(fileName, false);
-      }).open();
-    } else {
-      const rootNode = this.mindMapData.root;
-      const fileName = rootNode.text.replace(/[/\\?%*:|"<>]/g, "-").trim() || "Untitled";
-      await this.performSave(fileName, true);
-    }
-  }
-  async performSave(fileName, isAutoSave) {
-    const folder = this.settings.exportFolder;
-    await this.ensureFolderExists(folder);
-    const baseName = fileName.replace(/\.mindmap$/, "");
-    const fullFileName = `${baseName}.mindmap`;
-    const path = folder ? `${folder}/${fullFileName}` : fullFileName;
-    const content = this.getViewData();
-    try {
-      const existingFile = this.app.vault.getAbstractFileByPath(path);
-      if (existingFile instanceof import_obsidian.TFile) {
-        await this.app.vault.modify(existingFile, content);
-      } else {
-        await this.app.vault.create(path, content);
-      }
-      if (!isAutoSave) {
-        new import_obsidian.Notice(`Mind map saved to ${path}`);
-        const newFile = this.app.vault.getAbstractFileByPath(path);
-        if (newFile instanceof import_obsidian.TFile) {
-          await this.app.workspace.getLeaf(false).openFile(newFile);
-        }
-      }
-    } catch (e) {
-      if (!isAutoSave)
-        new import_obsidian.Notice(`Error saving: ${e.message}`);
-    }
-  }
-  render() {
-    if (this.currentTooltip) {
-      this.currentTooltip.remove();
-      this.currentTooltip = null;
-    }
-    if (!this.g)
-      return;
-    if (this.editInputEl) {
-      this.teardownEditInput();
-    }
-    this.g.innerHTML = "";
-    this.layoutMindMap();
-    this.renderConnections(this.mindMapData.root);
-    this.renderNodes(this.mindMapData.root);
-    this.updateTransform();
-  }
-  isRadialLayout() {
-    return this.settings.layoutMode === "radial";
-  }
-  /** Prefer the side with fewer root topics; ties go to the right (common mind-map default). */
-  pickBalancedSide(existingRootChildren) {
-    let left = 0;
-    let right = 0;
-    for (const child of existingRootChildren) {
-      if (child.side === "left")
-        left++;
-      else
-        right++;
-    }
-    return left < right ? "left" : "right";
-  }
-  ensureRootChildSides() {
-    const children = this.mindMapData.root.children;
-    for (const child of children) {
-      if (child.side !== "left" && child.side !== "right") {
-        child.side = this.pickBalancedSide(children.filter((c) => c.side === "left" || c.side === "right"));
-      }
-    }
-  }
-  /** Side of the root branch this node belongs to (radial layout). */
-  getBranchSide(node) {
-    if (node.id === "root")
-      return "right";
-    let current = node;
-    while (current) {
-      const parent = this.findParentNode(this.mindMapData.root, current.id);
-      if (!parent || parent.id === "root") {
-        return current.side === "left" ? "left" : "right";
-      }
-      current = parent;
-    }
-    return "right";
-  }
-  layoutMindMap() {
-    if (this.isRadialLayout()) {
-      this.ensureRootChildSides();
-      this.calculateRadialLayout();
-    } else {
-      this.calculateOutlineLayout(this.mindMapData.root, 100, 300);
-    }
-  }
-  calculateSubtreeHeight(node) {
-    if (node.children.length === 0 || node.collapsed)
-      return 60;
-    let totalHeight = 0;
-    node.children.forEach((child) => {
-      totalHeight += this.calculateSubtreeHeight(child);
-    });
-    totalHeight += (node.children.length - 1) * _MindMapView.SIBLING_GAP;
-    return Math.max(60, totalHeight);
-  }
-  /** Current / outline mode: grow to the right of every parent. */
-  calculateOutlineLayout(node, x, y) {
-    node.x = x;
-    node.y = y;
-    if (node.children.length === 0 || node.collapsed)
-      return;
-    const nodeWidth = this.getNodeWidth(node.text);
-    const nextX = x + nodeWidth + _MindMapView.BRANCH_GAP;
-    const totalSubtreeHeight = this.calculateSubtreeHeight(node);
-    let currentY = y - totalSubtreeHeight / 2;
-    node.children.forEach((child) => {
-      const childSubtreeHeight = this.calculateSubtreeHeight(child);
-      const childY = currentY + childSubtreeHeight / 2;
-      this.calculateOutlineLayout(child, nextX, childY);
-      currentY += childSubtreeHeight + _MindMapView.SIBLING_GAP;
+  /**
+   * Moves the selection one level up or down. In the radial layout arrow keys follow the screen, so they
+   * swap meaning on the left side, and moving a root topic towards the center takes it to the other side.
+   */
+  moveLevel(direction, hotkey) {
+    const mirrored = this.isRadial && /Arrow(Left|Right)$/.test(hotkey) && this.sideOf(this.selectedNodeId) === "left";
+    const up = direction === "up" !== mirrored;
+    this.mutate(() => {
+      if (!up) return demoteNodes(this.root, this.selectedNodeIds, this.isRadial);
+      const isRootTopic = findParentNode(this.root, this.selectedNodeId) === this.root;
+      if (this.isRadial && isRootTopic) return moveToOtherSide(this.root, this.selectedNodeIds, this.selectedNodeId);
+      return promoteNodes(this.root, this.selectedNodeIds);
     });
   }
-  /** Radial mode: root in the center, topics on left and right. */
-  calculateRadialLayout() {
-    const root = this.mindMapData.root;
-    const rootX = _MindMapView.RADIAL_ROOT_X;
-    const rootY = _MindMapView.RADIAL_ROOT_Y;
-    root.x = rootX;
-    root.y = rootY;
-    if (root.children.length === 0 || root.collapsed)
-      return;
-    const rootWidth = this.getNodeWidth(root.text);
-    const rightChildren = root.children.filter((c) => c.side !== "left");
-    const leftChildren = root.children.filter((c) => c.side === "left");
-    this.layoutSideChildren(rightChildren, rootX + rootWidth + _MindMapView.BRANCH_GAP, rootY, "right");
-    this.layoutSideChildren(leftChildren, rootX - _MindMapView.BRANCH_GAP, rootY, "left");
-  }
-  layoutSideChildren(children, anchorX, parentY, direction) {
-    if (children.length === 0)
-      return;
-    let totalHeight = 0;
-    children.forEach((child, i) => {
-      totalHeight += this.calculateSubtreeHeight(child);
-      if (i < children.length - 1)
-        totalHeight += _MindMapView.SIBLING_GAP;
-    });
-    let currentY = parentY - totalHeight / 2;
-    for (const child of children) {
-      const childSubtreeHeight = this.calculateSubtreeHeight(child);
-      const childY = currentY + childSubtreeHeight / 2;
-      if (direction === "right") {
-        this.calculateOutlineLayout(child, anchorX, childY);
-      } else {
-        const childWidth = this.getNodeWidth(child.text);
-        this.calculateLeftwardLayout(child, anchorX - childWidth, childY);
-      }
-      currentY += childSubtreeHeight + _MindMapView.SIBLING_GAP;
-    }
-  }
-  /** Grow further to the left (mirror of outline layout). */
-  calculateLeftwardLayout(node, x, y) {
-    node.x = x;
-    node.y = y;
-    if (node.children.length === 0 || node.collapsed)
-      return;
-    const totalSubtreeHeight = this.calculateSubtreeHeight(node);
-    let currentY = y - totalSubtreeHeight / 2;
-    node.children.forEach((child) => {
-      const childSubtreeHeight = this.calculateSubtreeHeight(child);
-      const childY = currentY + childSubtreeHeight / 2;
-      const childWidth = this.getNodeWidth(child.text);
-      const childX = x - _MindMapView.BRANCH_GAP - childWidth;
-      this.calculateLeftwardLayout(child, childX, childY);
-      currentY += childSubtreeHeight + _MindMapView.SIBLING_GAP;
-    });
-  }
-  renderNodes(node) {
-    this.renderNode(node);
-    if (!node.collapsed) {
-      node.children.forEach((child) => this.renderNodes(child));
-    }
-  }
-  renderConnections(node) {
-    if (node.collapsed)
-      return;
-    node.children.forEach((child) => {
-      var _a, _b, _c, _d;
-      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      const nodeWidth = this.getNodeWidth(node.text);
-      const childWidth = this.getNodeWidth(child.text);
-      const parentLeft = (_a = node.x) != null ? _a : 0;
-      const parentRight = parentLeft + nodeWidth;
-      const childLeft = (_b = child.x) != null ? _b : 0;
-      const childRight = childLeft + childWidth;
-      const y1 = ((_c = node.y) != null ? _c : 0) + 20;
-      const y2 = ((_d = child.y) != null ? _d : 0) + 20;
-      const childIsLeft = childRight <= parentLeft + 1;
-      const x1 = childIsLeft ? parentLeft : parentRight;
-      const x2 = childIsLeft ? childRight : childLeft;
-      const cp1x = x1 + (x2 - x1) / 2;
-      const cp2x = x1 + (x2 - x1) / 2;
-      const d = `M ${x1} ${y1} C ${cp1x} ${y1}, ${cp2x} ${y2}, ${x2} ${y2}`;
-      path.setAttribute("d", d);
-      path.classList.add("mindmap-connection");
-      this.g.appendChild(path);
-      this.renderConnections(child);
-    });
-  }
-  getNodeWidth(text) {
-    const maxLength = this.settings.maxNodeLength;
-    const baseWidth = 40;
-    const charWidth = 10;
-    const displayLength = text.length > maxLength ? maxLength + 3 : text.length;
-    return Math.max(120, baseWidth + displayLength * charWidth);
-  }
-  renderNode(node) {
-    const nodeG = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    const nodeWidth = this.getNodeWidth(node.text);
-    nodeG.setAttribute("transform", `translate(${node.x}, ${node.y})`);
-    nodeG.setAttribute("data-node-id", node.id);
-    if (node.children.length > 0) {
-      const growsLeft2 = this.isRadialLayout() && this.getBranchSide(node) === "left";
-      const toggleX = growsLeft2 ? -10 : nodeWidth + 10;
-      const toggleBtn = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-      toggleBtn.setAttribute("cx", toggleX.toString());
-      toggleBtn.setAttribute("cy", "20");
-      toggleBtn.setAttribute("r", "8");
-      toggleBtn.classList.add("mindmap-node-toggle");
-      nodeG.appendChild(toggleBtn);
-      const toggleSymbol = document.createElementNS("http://www.w3.org/2000/svg", "text");
-      toggleSymbol.setAttribute("x", toggleX.toString());
-      toggleSymbol.setAttribute("y", "23.5");
-      toggleSymbol.setAttribute("text-anchor", "middle");
-      toggleSymbol.classList.add("mindmap-node-toggle-symbol");
-      toggleSymbol.textContent = node.collapsed ? "+" : "-";
-      nodeG.appendChild(toggleSymbol);
-      const hitArea = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-      hitArea.setAttribute("cx", toggleX.toString());
-      hitArea.setAttribute("cy", "20");
-      hitArea.setAttribute("r", "15");
-      hitArea.setAttribute("fill", "white");
-      hitArea.setAttribute("fill-opacity", "0");
-      hitArea.classList.add("mindmap-node-toggle-hit");
-      this.registerDomEvent(hitArea, "pointerdown", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
+  toggleCollapse(ids) {
+    this.mutate(() => {
+      let changed = false;
+      for (const id of ids) {
+        const node = findNodeById(this.root, id);
+        if (!node || node.children.length === 0) continue;
         node.collapsed = !node.collapsed;
-        this.render();
-        void this.saveMindMap(true);
-      });
-      nodeG.appendChild(hitArea);
-    }
-    this.registerDomEvent(nodeG, "contextmenu", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.openNodeContextMenu(node, e.clientX, e.clientY);
-    });
-    this.registerDomEvent(nodeG, "click", (e) => {
-      e.stopPropagation();
-      if (this.suppressNextClick) {
-        this.suppressNextClick = false;
-        return;
+        changed = true;
       }
-      this.selectNode(node.id, e.ctrlKey || e.metaKey || e.shiftKey);
-    });
-    this.registerDomEvent(nodeG, "dblclick", (e) => {
-      e.stopPropagation();
-      const wikiLinkMatch = node.text.match(/\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/);
-      if (wikiLinkMatch) {
-        const fileName = wikiLinkMatch[1];
-        const file = this.app.metadataCache.getFirstLinkpathDest(fileName, "");
-        if (file instanceof import_obsidian.TFile) {
-          void this.app.workspace.getLeaf("tab").openFile(file);
-          return;
-        }
-      }
-      this.editNode(node);
-    });
-    this.registerDomEvent(nodeG, "pointerdown", (e) => {
-      if (e.button !== 0)
-        return;
-      e.stopPropagation();
-      const container = this.containerEl.querySelector(".mindmap-svg-container");
-      if (container instanceof HTMLElement) {
-        container.focus({ preventScroll: true });
-      }
-      this.selectNode(node.id, e.ctrlKey || e.metaKey || e.shiftKey);
-      const useLongPress = e.pointerType === "touch" || e.pointerType === "pen";
-      let longPressTimer = null;
-      let cancelLongPress = null;
-      if (useLongPress) {
-        longPressTimer = window.setTimeout(() => {
-          longPressTimer = null;
-          if (!this.isInternalDragging) {
-            this.suppressNextClick = true;
-            this.openNodeContextMenu(node, e.clientX, e.clientY);
-          }
-        }, _MindMapView.LONG_PRESS_MS);
-        cancelLongPress = () => {
-          if (longPressTimer !== null) {
-            window.clearTimeout(longPressTimer);
-            longPressTimer = null;
-          }
-        };
-        const onLongPressPointerMove = (moveEvent) => {
-          const dx = moveEvent.clientX - e.clientX;
-          const dy = moveEvent.clientY - e.clientY;
-          if (Math.abs(dx) > _MindMapView.LONG_PRESS_MOVE_THRESHOLD || Math.abs(dy) > _MindMapView.LONG_PRESS_MOVE_THRESHOLD) {
-            cancelLongPress();
-          }
-        };
-        const onLongPressPointerUp = () => {
-          cancelLongPress();
-          window.removeEventListener("pointermove", onLongPressPointerMove);
-          window.removeEventListener("pointerup", onLongPressPointerUp);
-          window.removeEventListener("pointercancel", onLongPressPointerUp);
-        };
-        window.addEventListener("pointermove", onLongPressPointerMove);
-        window.addEventListener("pointerup", onLongPressPointerUp);
-        window.addEventListener("pointercancel", onLongPressPointerUp);
-      }
-      if (node.id === "root")
-        return;
-      const rectBounds = nodeG.getBoundingClientRect();
-      const clickOffsetX = e.clientX - rectBounds.left;
-      const clickOffsetY = e.clientY - rectBounds.top;
-      this.draggedNodeId = node.id;
-      this.dragStartX = e.clientX;
-      this.dragStartY = e.clientY;
-      this.isInternalDragging = false;
-      const onPointerMove = (moveEvent) => {
-        const dx = moveEvent.clientX - this.dragStartX;
-        const dy = moveEvent.clientY - this.dragStartY;
-        if (!this.isInternalDragging && (Math.abs(dx) > 5 || Math.abs(dy) > 5)) {
-          cancelLongPress == null ? void 0 : cancelLongPress();
-          this.isInternalDragging = true;
-          this.createGhostNode(node, nodeWidth);
-        }
-        if (this.isInternalDragging && this.ghostNode) {
-          const svgRect = this.svg.getBoundingClientRect();
-          const mapX = (moveEvent.clientX - svgRect.left - this.panX) / this.zoom;
-          const mapY = (moveEvent.clientY - svgRect.top - this.panY) / this.zoom;
-          const ghostX = mapX - clickOffsetX / this.zoom;
-          const ghostY = mapY - clickOffsetY / this.zoom;
-          this.ghostNode.setAttribute("transform", `translate(${ghostX}, ${ghostY}) scale(0.9)`);
-          this.updateDragTarget(mapX, mapY);
-        }
-      };
-      const onPointerUp = (_upEvent) => {
-        window.removeEventListener("pointermove", onPointerMove);
-        window.removeEventListener("pointerup", onPointerUp);
-        if (this.isInternalDragging) {
-          if (this.dragTargetNodeId && this.draggedNodeId && this.dragTargetNodeId !== this.draggedNodeId && this.dragDropMode) {
-            this.moveNode(this.draggedNodeId, this.dragTargetNodeId, this.dragDropMode);
-          }
-          if (this.ghostNode) {
-            if (this.ghostNode.parentNode) {
-              this.g.removeChild(this.ghostNode);
-            }
-            this.ghostNode = null;
-          }
-          this.dragTargetNodeId = null;
-          this.dragDropMode = null;
-          this.render();
-        }
-        this.draggedNodeId = null;
-        this.isInternalDragging = false;
-      };
-      window.addEventListener("pointermove", onPointerMove);
-      window.addEventListener("pointerup", onPointerUp);
-    });
-    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-    const nodeStyle = this.settings.nodeStyle;
-    const rx = nodeStyle === "pill" ? "20" : "4";
-    rect.setAttribute("rx", rx);
-    rect.setAttribute("ry", rx);
-    rect.setAttribute("width", nodeWidth.toString());
-    rect.setAttribute("height", "40");
-    rect.classList.add("mindmap-node-rect");
-    if (this.selectedNodeIds.has(node.id)) {
-      rect.classList.add("is-selected");
-    }
-    const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
-    text.setAttribute("x", (nodeWidth / 2).toString());
-    text.setAttribute("y", "25");
-    text.setAttribute("text-anchor", "middle");
-    const maxLength = this.settings.maxNodeLength;
-    if (node.text.length > maxLength) {
-      text.textContent = node.text.substring(0, maxLength) + "...";
-    } else {
-      text.textContent = node.text;
-    }
-    text.classList.add("mindmap-node-text");
-    if (this.settings.showHoverPreview && node.text.length > maxLength) {
-      this.registerDomEvent(nodeG, "mouseenter", (e) => {
-        if (this.currentTooltip)
-          this.currentTooltip.remove();
-        this.currentTooltip = document.body.createEl("div", { cls: "mindmap-tooltip", text: node.text });
-        this.currentTooltip.setCssStyles({
-          left: `${e.clientX + 15}px`,
-          top: `${e.clientY + 15}px`
-        });
-        const onMouseMove = (moveEvent) => {
-          if (this.currentTooltip) {
-            this.currentTooltip.setCssStyles({
-              left: `${moveEvent.clientX + 15}px`,
-              top: `${moveEvent.clientY + 15}px`
-            });
-          }
-        };
-        const onMouseLeave = () => {
-          if (this.currentTooltip) {
-            this.currentTooltip.remove();
-            this.currentTooltip = null;
-          }
-          window.removeEventListener("mousemove", onMouseMove);
-          nodeG.removeEventListener("mouseleave", onMouseLeave);
-        };
-        window.addEventListener("mousemove", onMouseMove);
-        nodeG.addEventListener("mouseleave", onMouseLeave);
-      });
-    }
-    nodeG.appendChild(rect);
-    nodeG.appendChild(text);
-    const growsLeft = this.isRadialLayout() && this.getBranchSide(node) === "left";
-    const childPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    const r = 24;
-    const cx = growsLeft ? 20 : nodeWidth - 20;
-    const cy = 20;
-    const startAngle = growsLeft ? Math.PI - Math.PI / 12 : -Math.PI / 12;
-    const endAngle = growsLeft ? Math.PI + Math.PI / 12 : Math.PI / 12;
-    const sweep = growsLeft ? 0 : 1;
-    const d = `M ${cx + r * Math.cos(startAngle)},${cy + r * Math.sin(startAngle)} A ${r},${r} 0 0 ${sweep} ${cx + r * Math.cos(endAngle)},${cy + r * Math.sin(endAngle)}`;
-    childPath.setAttribute("d", d);
-    childPath.setAttribute("fill", "none");
-    childPath.classList.add("drag-indicator-line", "indicator-child");
-    const aboveLine = document.createElementNS("http://www.w3.org/2000/svg", "line");
-    const lineLen = 80;
-    aboveLine.setAttribute("x1", (nodeWidth / 2 - lineLen / 2).toString());
-    aboveLine.setAttribute("x2", (nodeWidth / 2 + lineLen / 2).toString());
-    aboveLine.setAttribute("y1", (-_MindMapView.SIBLING_DROP_GAP / 2).toString());
-    aboveLine.setAttribute("y2", (-_MindMapView.SIBLING_DROP_GAP / 2).toString());
-    aboveLine.classList.add("drag-indicator-line", "indicator-above");
-    const belowLine = document.createElementNS("http://www.w3.org/2000/svg", "line");
-    belowLine.setAttribute("x1", (nodeWidth / 2 - lineLen / 2).toString());
-    belowLine.setAttribute("x2", (nodeWidth / 2 + lineLen / 2).toString());
-    belowLine.setAttribute("y1", (_MindMapView.NODE_HEIGHT + _MindMapView.SIBLING_DROP_GAP / 2).toString());
-    belowLine.setAttribute("y2", (_MindMapView.NODE_HEIGHT + _MindMapView.SIBLING_DROP_GAP / 2).toString());
-    belowLine.classList.add("drag-indicator-line", "indicator-below");
-    nodeG.appendChild(childPath);
-    nodeG.appendChild(aboveLine);
-    nodeG.appendChild(belowLine);
-    this.g.appendChild(nodeG);
-  }
-  /** Align edit overlay to the rendered node rect (stable across pan/zoom). */
-  positionEditInput(input, node) {
-    var _a, _b, _c;
-    const container = this.svgContainerEl;
-    if (!container)
-      return;
-    const nodeEl = (_a = this.svg) == null ? void 0 : _a.querySelector(`[data-node-id="${node.id}"]`);
-    if (nodeEl instanceof SVGGElement) {
-      const nodeBounds = nodeEl.getBoundingClientRect();
-      const containerBounds = container.getBoundingClientRect();
-      const height = nodeBounds.height > 0 ? nodeBounds.height : _MindMapView.NODE_HEIGHT * this.zoom;
-      input.setCssStyles({
-        left: `${nodeBounds.left - containerBounds.left}px`,
-        top: `${nodeBounds.top - containerBounds.top}px`,
-        width: `${nodeBounds.width}px`,
-        height: `${height}px`,
-        fontSize: `${Math.max(16, 14 * (height / _MindMapView.NODE_HEIGHT))}px`
-      });
-      return;
-    }
-    const nodeWidth = this.getNodeWidth(node.text);
-    input.setCssStyles({
-      left: `${this.panX + ((_b = node.x) != null ? _b : 0) * this.zoom}px`,
-      top: `${this.panY + ((_c = node.y) != null ? _c : 0) * this.zoom}px`,
-      width: `${nodeWidth * this.zoom}px`,
-      height: `${_MindMapView.NODE_HEIGHT * this.zoom}px`,
-      fontSize: `${Math.max(16, 14 * this.zoom)}px`
+      if (changed && !this.isVisible(this.selectedNodeId)) this.selectOnly(this.visibleAncestor(this.selectedNodeId));
+      return changed;
     });
   }
-  teardownEditInput() {
+  isVisible(nodeId) {
+    return this.visibleAncestor(nodeId) === nodeId;
+  }
+  visibleAncestor(nodeId) {
+    let visible = nodeId;
+    for (let node = findParentNode(this.root, nodeId); node; node = findParentNode(this.root, node.id)) {
+      if (node.collapsed) visible = node.id;
+    }
+    return visible;
+  }
+  dropNodes(nodeId, target) {
+    const ids = this.selectedNodeIds.has(nodeId) ? Array.from(this.selectedNodeIds) : [nodeId];
+    this.mutate(() => {
+      if (target.mode === "replace" && ids.length === 1) {
+        const node = findNodeById(this.root, nodeId);
+        const other = findNodeById(this.root, target.node.id);
+        if (!node || !other) return false;
+        [node.text, other.text] = [other.text, node.text];
+        return true;
+      }
+      const mode = target.mode === "replace" ? "below" : target.mode;
+      return moveNodes(this.root, ids, target.node.id, mode, { radial: this.isRadial, rootSide: target.rootSide });
+    });
+  }
+  setNodeText(nodeId, text) {
+    this.mutate(() => {
+      const node = findNodeById(this.root, nodeId);
+      if (!node || node.text === text) return false;
+      node.text = text;
+      return true;
+    });
+  }
+  // ---------------------------------------------------------------- import and export
+  replaceMap(root) {
+    const replaced = this.mutate(() => {
+      this.mindMapData = { ...this.mindMapData, root };
+      this.selectOnly("root");
+      return true;
+    });
+    if (replaced) new import_obsidian5.Notice("Mind map replaced. Undo brings the previous one back.");
+  }
+  promptMarkdownImport() {
+    if (this.isUnreadable) return;
+    const target = this.file;
+    new NoteSuggestModal(this.app, (file) => {
+      void this.app.vault.read(file).then((content) => {
+        if (this.file === target) this.replaceMap(markdownToMindMap(content, file.basename));
+      });
+    }).open();
+  }
+  promptOpmlImport() {
+    if (this.isUnreadable) return;
+    const target = this.file;
+    pickOpmlFile((name, content) => {
+      void importOpml(this.app, this.settings, name, content).then((root) => {
+        if (root && this.file === target) this.replaceMap(root);
+      });
+    });
+  }
+  async exportOutline() {
+    await this.exportNote("Outline", () => Promise.resolve(mindMapToOutline(this.root)));
+  }
+  async exportFullNote() {
+    await this.exportNote(
+      "Full Note",
+      () => mindMapToFullNote(this.root, linkedNoteReader(this.app, this.sourcePath, this.settings.stripMetadata))
+    );
+  }
+  async exportNote(kind, buildContent) {
+    if (this.isUnreadable) return;
+    try {
+      const name = `${sanitizeFileName(this.root.text)} (${kind})`;
+      const file = await createUniqueFile(this.app, this.settings.exportFolder, name, "md", await buildContent());
+      new import_obsidian5.Notice(`Mind map exported: ${file.path}`);
+      await this.app.workspace.getLeaf("tab").openFile(file);
+    } catch (error) {
+      new import_obsidian5.Notice(`Failed to export: ${errorMessage(error)}`);
+    }
+  }
+  // ---------------------------------------------------------------- linked notes
+  linkTo(file) {
+    return `[[${this.app.metadataCache.fileToLinktext(file, this.sourcePath, true)}]]`;
+  }
+  openNoteSearch() {
+    const nodeId = this.selectedNodeId;
+    new NoteSuggestModal(this.app, (file) => {
+      this.setNodeText(nodeId, this.linkTo(file));
+      this.focusContainer();
+    }).open();
+  }
+  async createNoteFromNode() {
     var _a, _b;
-    if (this.editViewportResizeHandler) {
-      (_a = window.visualViewport) == null ? void 0 : _a.removeEventListener("resize", this.editViewportResizeHandler);
-      this.editViewportResizeHandler = null;
-    }
-    if ((_b = this.editInputEl) == null ? void 0 : _b.parentNode) {
-      this.editInputEl.parentNode.removeChild(this.editInputEl);
-    }
-    this.editInputEl = null;
-    this.isEditing = false;
-  }
-  editNode(node, fallbackOnEmpty) {
-    var _a;
-    const container = this.containerEl.querySelector(".mindmap-svg-container");
-    if (!(container instanceof HTMLElement))
+    const nodeId = this.selectedNodeId;
+    const text = (_a = findNodeById(this.root, nodeId)) == null ? void 0 : _a.text.trim();
+    if (!text) return;
+    const link = parseWikiLink(text);
+    if (link && this.app.metadataCache.getFirstLinkpathDest(link.path, this.sourcePath)) {
+      await this.openLinkedNote(nodeId);
       return;
-    this.teardownEditInput();
-    this.isEditing = true;
+    }
+    try {
+      const title = link ? (_b = link.path.split("/").pop()) != null ? _b : link.path : text;
+      const name = sanitizeFileName(title);
+      const path = joinPath(this.settings.exportFolder, `${name}.md`);
+      await ensureFolder(this.app, this.settings.exportFolder);
+      const existing = this.app.vault.getAbstractFileByPath(path);
+      const file = existing instanceof import_obsidian5.TFile ? existing : await this.app.vault.create(path, "");
+      const alias = link ? link.alias : name === title || /[[\]|]/.test(title) ? null : title;
+      const newLink = this.linkTo(file);
+      this.setNodeText(nodeId, alias ? newLink.replace("]]", `|${alias}]]`) : newLink);
+      await this.app.workspace.getLeaf("tab").openFile(file);
+      new import_obsidian5.Notice(existing ? `Linked existing note: ${file.basename}` : `New note created and linked: ${file.basename}`);
+    } catch (error) {
+      new import_obsidian5.Notice(`Error creating note: ${errorMessage(error)}`);
+    }
+  }
+  async openLinkedNote(nodeId) {
+    var _a, _b;
+    const link = parseWikiLink((_b = (_a = findNodeById(this.root, nodeId)) == null ? void 0 : _a.text) != null ? _b : "");
+    if (!link) {
+      new import_obsidian5.Notice("No linked note found in this node.");
+      return;
+    }
+    const file = this.app.metadataCache.getFirstLinkpathDest(link.path, this.sourcePath);
+    if (!file) {
+      new import_obsidian5.Notice(`File not found: ${link.path}`);
+      return;
+    }
+    const eState = link.subpath ? { subpath: link.subpath } : void 0;
+    await this.app.workspace.getLeaf("tab").openFile(file, { eState });
+  }
+  renameFile() {
+    const file = this.file;
+    if (!file) return;
+    new RenameModal(this.app, file.basename, (newName) => {
+      var _a, _b;
+      const name = newName.trim();
+      if (name && name !== file.basename) {
+        const path = joinPath((_b = (_a = file.parent) == null ? void 0 : _a.path) != null ? _b : "", `${name}.${file.extension}`);
+        this.app.fileManager.renameFile(file, path).catch((error) => new import_obsidian5.Notice(`Failed to rename: ${errorMessage(error)}`));
+      }
+      this.containerEl.win.setTimeout(() => this.focusIfActive(), 50);
+    }).open();
+  }
+  /**
+   * Renames the linked note when only the link target of a node was edited.
+   * Linking to another existing note is not a rename. Returns false when renaming failed.
+   */
+  async renameLinkedNote(oldText, newText) {
+    var _a, _b;
+    const oldLink = parseWikiLink(oldText);
+    const newLink = parseWikiLink(newText);
+    if (!oldLink || !newLink || oldLink.path === newLink.path) return true;
+    const { metadataCache, fileManager } = this.app;
+    const file = metadataCache.getFirstLinkpathDest(oldLink.path, this.sourcePath);
+    if (!file) return true;
+    const existing = metadataCache.getFirstLinkpathDest(newLink.path, this.sourcePath);
+    if (existing && existing !== file) return true;
+    const target = newLink.path.replace(/\.md$/i, "");
+    const slash = target.lastIndexOf("/");
+    const folder = slash < 0 ? (_b = (_a = file.parent) == null ? void 0 : _a.path) != null ? _b : "" : target.slice(0, slash);
+    const newPath = joinPath(folder, `${target.slice(slash + 1)}.${file.extension}`);
+    if (newPath === file.path) return true;
+    try {
+      await ensureFolder(this.app, folder);
+      await fileManager.renameFile(file, newPath);
+      return true;
+    } catch (error) {
+      new import_obsidian5.Notice(`Failed to rename linked note: ${errorMessage(error)}`);
+      return false;
+    }
+  }
+  // ---------------------------------------------------------------- text editor
+  editNode(nodeId) {
+    const node = findNodeById(this.root, nodeId);
+    if (node && !this.isUnreadable) this.openEditor(node, null);
+  }
+  openEditor(node, created) {
+    var _a;
+    const container = this.svgContainerEl;
+    if (!container) return;
+    if (this.edit) this.commitEdit(false);
+    this.hideTooltip();
     const input = container.createEl("input", {
       type: "text",
       cls: "mindmap-edit-input",
       value: node.text,
-      attr: {
-        autocomplete: "off",
-        autocorrect: "off",
-        autocapitalize: "off",
-        spellcheck: "false"
-      }
+      attr: { autocomplete: "off", autocorrect: "off", autocapitalize: "off", spellcheck: "false" }
     });
-    this.editInputEl = input;
-    this.ensureNodeInView(node.id);
-    this.positionEditInput(input, node);
-    this.editViewportResizeHandler = () => {
-      this.ensureNodeInView(node.id);
-      if (this.editInputEl)
-        this.positionEditInput(this.editInputEl, node);
+    const session = {
+      nodeId: node.id,
+      input,
+      created,
+      openedAt: Date.now(),
+      onViewportResize: () => {
+        this.ensureNodeInView(node.id);
+        this.positionEditor();
+      }
     };
-    (_a = window.visualViewport) == null ? void 0 : _a.addEventListener("resize", this.editViewportResizeHandler);
-    const editOpenedAt = Date.now();
+    this.edit = session;
+    (_a = window.visualViewport) == null ? void 0 : _a.addEventListener("resize", session.onViewportResize);
+    this.ensureNodeInView(node.id);
+    this.positionEditor();
     input.focus({ preventScroll: true });
     input.select();
-    const save = async () => {
-      if (!this.isEditing)
-        return;
-      this.teardownEditInput();
-      this.pushHistory();
-      const oldText = node.text;
-      let newText = input.value;
-      if (newText.trim() === "" && fallbackOnEmpty) {
-        newText = fallbackOnEmpty;
-      }
-      const oldWikiMatch = oldText.match(/\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/);
-      const newWikiMatch = newText.match(/\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/);
-      if (oldWikiMatch && newWikiMatch) {
-        const oldFileName = oldWikiMatch[1];
-        const newFileName = newWikiMatch[1];
-        if (oldFileName !== newFileName) {
-          const file = this.app.metadataCache.getFirstLinkpathDest(oldFileName, "");
-          if (file instanceof import_obsidian.TFile) {
-            this.plugin.isInternalRenaming = true;
-            try {
-              const folder = file.parent ? file.parent.path : "";
-              const newPath = folder ? `${folder}/${newFileName}.md` : `${newFileName}.md`;
-              if (newPath !== file.path) {
-                const destinationFile = this.app.vault.getAbstractFileByPath(newPath);
-                if (destinationFile) {
-                  new import_obsidian.Notice(`Cannot rename note: "${newFileName}.md" already exists.`);
-                } else {
-                  await this.app.vault.rename(file, newPath);
-                }
-              }
-            } catch (e) {
-              const message = e instanceof Error ? e.message : String(e);
-              if (!message.includes("already exists")) {
-                new import_obsidian.Notice(`Failed to rename linked note: ${message}`);
-              }
-            } finally {
-              window.setTimeout(() => {
-                this.plugin.isInternalRenaming = false;
-              }, 100);
-            }
-          }
-        }
-      }
-      node.text = newText;
-      this.render();
-      void this.saveMindMap(true);
-      window.setTimeout(() => this.focusContainer(), 50);
-    };
-    const cancel = () => {
-      if (!this.isEditing)
-        return;
-      this.teardownEditInput();
-      this.render();
-      window.setTimeout(() => this.focusContainer(), 50);
-    };
     input.addEventListener("blur", () => {
-      if (Date.now() - editOpenedAt < 300) {
+      if (this.edit !== session) return;
+      if (Date.now() - session.openedAt < 300) {
         window.requestAnimationFrame(() => {
-          if (this.editInputEl === input && this.isEditing) {
-            input.focus({ preventScroll: true });
-          }
+          if (this.edit === session) input.focus({ preventScroll: true });
         });
         return;
       }
-      if (this.isEditing)
-        void save();
+      this.commitEdit(false);
     });
     input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === "Tab") {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        this.suppressHotkeysUntil = Date.now() + 150;
-        void save();
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        this.suppressHotkeysUntil = Date.now() + 150;
-        cancel();
-      }
+      if (e.isComposing || !["Enter", "Tab", "Escape"].includes(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.suppressHotkeysUntil = Date.now() + 150;
+      if (e.key === "Escape") this.cancelEdit();
+      else this.commitEdit(true);
     });
   }
-  async onClose() {
-    if (this.boundWindowKeyDown)
-      window.removeEventListener("keydown", this.boundWindowKeyDown, false);
-    this.boundWindowKeyDown = null;
-    this.headerGuardKeyDown = null;
-    this.teardownEditInput();
+  closeEditor() {
+    var _a;
+    const session = this.edit;
+    if (!session) return;
+    this.edit = null;
+    (_a = window.visualViewport) == null ? void 0 : _a.removeEventListener("resize", session.onViewportResize);
+    session.input.remove();
   }
-  openNoteSearch() {
-    if (!this.selectedNodeId)
-      return;
-    const node = this.findNodeById(this.mindMapData.root, this.selectedNodeId);
-    if (!node)
-      return;
-    new NoteSuggestModal(this.app, (file) => {
-      this.pushHistory();
-      node.text = `[[${file.basename}]]`;
+  cancelEdit() {
+    const session = this.edit;
+    if (!session) return;
+    this.closeEditor();
+    if (session.created) this.restore(session.created.before);
+    this.focusContainer();
+  }
+  commitEdit(refocus) {
+    const session = this.edit;
+    if (!session) return;
+    const typed = session.input.value;
+    const { nodeId, created } = session;
+    this.closeEditor();
+    if (refocus) this.focusContainer();
+    const node = findNodeById(this.root, nodeId);
+    if (!node) return;
+    if (created) {
+      node.text = typed.trim() === "" ? created.fallbackText : typed;
+      this.pushHistory(created.before);
       this.render();
-      const container = this.containerEl.querySelector(".mindmap-svg-container");
-      if (container instanceof HTMLElement)
-        container.focus();
-    }).open();
-  }
-  async createNoteFromNode() {
-    if (!this.selectedNodeId)
+      this.ensureNodeInView(nodeId);
+      this.markModified();
       return;
-    const node = this.findNodeById(this.mindMapData.root, this.selectedNodeId);
-    if (!node)
-      return;
-    let fileName = node.text.replace(/\[\[(.*?)\]\]/, "$1").trim();
-    if (!fileName)
-      return;
-    const folder = this.settings.exportFolder || "";
-    await this.ensureFolderExists(folder);
-    const path = folder ? `${folder}/${fileName}.md` : `${fileName}.md`;
-    try {
-      let file = this.app.vault.getAbstractFileByPath(path);
-      if (!(file instanceof import_obsidian.TFile)) {
-        file = await this.app.vault.create(path, "");
-      }
-      if (file instanceof import_obsidian.TFile) {
-        this.pushHistory();
-        node.text = `[[${file.basename}]]`;
-        this.render();
-        void this.saveMindMap(true);
-        await this.app.workspace.getLeaf("tab").openFile(file);
-        new import_obsidian.Notice(`New note created and linked: ${file.basename}`);
-      }
-    } catch (e) {
-      new import_obsidian.Notice(`Error creating note: ${e.message}`);
     }
-  }
-  renameFile() {
-    if (!this.file)
-      return;
-    new RenameModal(this.app, this.file.basename, (newName) => {
-      var _a;
-      const file = this.file;
-      if (file && newName && newName !== file.basename) {
-        const folderPath = (_a = file.parent) == null ? void 0 : _a.path;
-        const newPath = !folderPath || folderPath === "/" ? `${newName}.mindmap` : `${folderPath}/${newName}.mindmap`;
-        void this.app.vault.rename(file, newPath);
-      }
-      window.setTimeout(() => this.focusContainer(), 0);
-    }).open();
-  }
-  async openLinkedNote() {
-    if (!this.selectedNodeId)
-      return;
-    const node = this.findNodeById(this.mindMapData.root, this.selectedNodeId);
-    if (!node)
-      return;
-    const wikiLinkMatch = node.text.match(/\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/);
-    if (wikiLinkMatch) {
-      const fileName = wikiLinkMatch[1];
-      const file = this.app.metadataCache.getFirstLinkpathDest(fileName, "");
-      if (file instanceof import_obsidian.TFile) {
-        await this.app.workspace.getLeaf("tab").openFile(file);
-      } else {
-        new import_obsidian.Notice(`File not found: ${fileName}`);
-      }
+    const oldText = node.text;
+    if (typed === oldText) return;
+    if (parseWikiLink(oldText) && parseWikiLink(typed)) {
+      this.pendingCommit = this.renameLinkedNote(oldText, typed).then((ok) => {
+        if (ok) this.setNodeText(nodeId, typed);
+      });
     } else {
-      new import_obsidian.Notice("No linked note found in this node.");
+      this.setNodeText(nodeId, typed);
     }
   }
-};
-var MindMapView = _MindMapView;
-MindMapView.LONG_PRESS_MS = 500;
-MindMapView.LONG_PRESS_MOVE_THRESHOLD = 10;
-MindMapView.NODE_HEIGHT = 40;
-MindMapView.SIBLING_DROP_GAP = 40;
-MindMapView.BRANCH_GAP = 80;
-MindMapView.SIBLING_GAP = 30;
-MindMapView.RADIAL_ROOT_X = 500;
-MindMapView.RADIAL_ROOT_Y = 300;
-var NoteSuggestModal = class extends import_obsidian.FuzzySuggestModal {
-  constructor(app, onSelect) {
-    super(app);
-    this.onSelect = onSelect;
+  positionEditor() {
+    const session = this.edit;
+    const container = this.svgContainerEl;
+    const elements = session ? this.nodeElements.get(session.nodeId) : null;
+    if (!session || !container || !elements) return;
+    const node = elements.rect.getBoundingClientRect();
+    const pane = container.getBoundingClientRect();
+    session.input.setCssStyles({
+      left: `${node.left - pane.left}px`,
+      top: `${node.top - pane.top}px`,
+      width: `${node.width}px`,
+      height: `${node.height}px`,
+      // At least 16px, otherwise iOS zooms the page when the field gets the focus.
+      fontSize: `${Math.max(16, 14 * this.zoom)}px`
+    });
   }
-  getItems() {
-    return collectMarkdownFilesInFolder(this.app.vault.getRoot());
+  // ---------------------------------------------------------------- context menu
+  openNodeMenu(nodeId, x, y) {
+    this.lastMenuOpenedAt = Date.now();
+    this.hideTooltip();
+    if (!this.selectedNodeIds.has(nodeId)) this.selectOnly(nodeId);
+    this.selectedNodeId = nodeId;
+    this.updateSelectionStyles();
+    const menu = new import_obsidian5.Menu();
+    const add = (title, icon, onClick) => menu.addItem((item) => item.setTitle(title).setIcon(icon).onClick(onClick));
+    const isRoot = nodeId === "root";
+    if (!isRoot) add("Add sibling", "plus-with-circle", () => this.addSiblingNode(nodeId));
+    add("Add child", "plus", () => this.addChildNode(nodeId));
+    if (!isRoot) add("Delete", "trash", () => this.deleteNode(nodeId));
+    menu.addSeparator();
+    add("Rename", "pencil", () => this.pendingMenuRename = nodeId);
+    add("Search & link note", "search", () => this.openNoteSearch());
+    add("Create note from node", "file-plus", () => void this.createNoteFromNode());
+    add("Open linked note", "file-text", () => void this.openLinkedNote(nodeId));
+    menu.onHide(() => {
+      window.requestAnimationFrame(() => {
+        const renameId = this.pendingMenuRename;
+        this.pendingMenuRename = null;
+        if (renameId) this.editNode(renameId);
+        else this.focusIfActive();
+      });
+    });
+    menu.showAtPosition({ x, y }, this.containerEl.doc);
   }
-  getItemText(file) {
-    return file.path;
+  // ---------------------------------------------------------------- pointer
+  nodeIdFromEvent(e) {
+    var _a, _b, _c;
+    return (_c = (_b = (_a = targetElement(e)) == null ? void 0 : _a.closest("[data-node-id]")) == null ? void 0 : _b.getAttribute("data-node-id")) != null ? _c : null;
   }
-  onChooseItem(file, evt) {
-    this.onSelect(file);
-  }
-};
-var FileSuggestModal = class extends import_obsidian.FuzzySuggestModal {
-  constructor(app, onSelect) {
-    super(app);
-    this.onSelect = onSelect;
-  }
-  getItems() {
-    return collectMarkdownFilesInFolder(this.app.vault.getRoot());
-  }
-  getItemText(file) {
-    return file.path;
-  }
-  onChooseItem(file, evt) {
-    this.onSelect(file);
-  }
-};
-var RenameModal = class extends import_obsidian.Modal {
-  constructor(app, currentName, onRename) {
-    super(app);
-    this.newName = currentName;
-    this.onRename = onRename;
-  }
-  onOpen() {
-    const { contentEl } = this;
-    new import_obsidian.Setting(contentEl).setName("Rename mind map").setHeading();
-    new import_obsidian.Setting(contentEl).setName("New name").addText(
-      (text) => text.setValue(this.newName).onChange((value) => this.newName = value)
+  /** All listeners live on the container, so redrawing nodes never adds new ones. */
+  registerPointerEvents(container, svg) {
+    const setCursor = (cursor) => {
+      container.classList.toggle("is-cursor-grab", cursor === "grab");
+      container.classList.toggle("is-cursor-grabbing", cursor === "grabbing");
+    };
+    this.registerDomEvent(container, "keydown", (e) => {
+      if (e.key === " " && !this.edit) setCursor("grab");
+    });
+    this.registerDomEvent(container, "keyup", (e) => {
+      if (e.key === " ") setCursor(null);
+    });
+    this.registerDomEvent(container, "pointerdown", (e) => {
+      const target = targetElement(e);
+      if (!target || !svg.contains(target)) return;
+      if (e.button !== 0 && e.button !== 1) return;
+      this.focusContainer();
+      this.hideTooltip();
+      const nodeId = this.nodeIdFromEvent(e);
+      if (nodeId && e.button === 0) {
+        if (target.closest(".mindmap-node-toggle-hit")) {
+          e.preventDefault();
+          this.toggleCollapse([nodeId]);
+        } else {
+          this.startNodePointer(e, nodeId);
+        }
+        return;
+      }
+      setCursor("grabbing");
+      const startX = e.clientX - this.panX;
+      const startY = e.clientY - this.panY;
+      this.trackPointer(e, {
+        move: (move) => {
+          this.panX = move.clientX - startX;
+          this.panY = move.clientY - startY;
+          this.updateTransform();
+        },
+        end: () => setCursor(null)
+      });
+    });
+    this.registerDomEvent(container, "contextmenu", (e) => {
+      const nodeId = this.nodeIdFromEvent(e);
+      if (!nodeId) return;
+      e.preventDefault();
+      if (Date.now() - this.lastMenuOpenedAt > 800) this.openNodeMenu(nodeId, e.clientX, e.clientY);
+    });
+    this.registerDomEvent(container, "dblclick", (e) => {
+      var _a, _b, _c;
+      const nodeId = this.nodeIdFromEvent(e);
+      if (!nodeId || ((_a = targetElement(e)) == null ? void 0 : _a.closest(".mindmap-node-toggle-hit"))) return;
+      const link = parseWikiLink((_c = (_b = findNodeById(this.root, nodeId)) == null ? void 0 : _b.text) != null ? _c : "");
+      if (link && this.app.metadataCache.getFirstLinkpathDest(link.path, this.sourcePath)) {
+        void this.openLinkedNote(nodeId);
+      } else {
+        this.editNode(nodeId);
+      }
+    });
+    this.registerDomEvent(
+      container,
+      "wheel",
+      (e) => {
+        e.preventDefault();
+        const speed = e.ctrlKey ? 0.01 : 1e-3;
+        this.zoomAt(e.clientX, e.clientY, this.zoom * Math.exp(-e.deltaY * speed));
+      },
+      { passive: false }
     );
-    new import_obsidian.Setting(contentEl).addButton(
-      (btn) => btn.setButtonText("Rename").setCta().onClick(() => {
-        void this.onRename(this.newName);
-        this.close();
+    this.registerDomEvent(container, "pointermove", (e) => {
+      if (e.pointerType === "mouse" && e.buttons === 0) this.updateTooltip(this.nodeIdFromEvent(e), e.clientX, e.clientY);
+    });
+    this.registerDomEvent(container, "pointerleave", () => this.hideTooltip());
+  }
+  /** Follows one pointer until it is released, cancelled by the system, or the view closes. */
+  trackPointer(start, handlers) {
+    var _a;
+    (_a = this.cancelPointerAction) == null ? void 0 : _a.call(this);
+    const win = this.containerEl.win;
+    const onMove = (e) => {
+      if (e.pointerId === start.pointerId) handlers.move(e);
+    };
+    const finish = (e) => {
+      win.removeEventListener("pointermove", onMove);
+      win.removeEventListener("pointerup", onUp);
+      win.removeEventListener("pointercancel", onCancel);
+      this.cancelPointerAction = null;
+      handlers.end(e);
+    };
+    const onUp = (e) => {
+      if (e.pointerId === start.pointerId) finish(e);
+    };
+    const onCancel = (e) => {
+      if (e.pointerId === start.pointerId) finish(null);
+    };
+    win.addEventListener("pointermove", onMove);
+    win.addEventListener("pointerup", onUp);
+    win.addEventListener("pointercancel", onCancel);
+    this.cancelPointerAction = () => finish(null);
+  }
+  /** Press on a node: select it, then drag it or (touch) open its menu after a long press. */
+  startNodePointer(e, nodeId) {
+    const extend = e.ctrlKey || e.metaKey || e.shiftKey;
+    const narrowOnRelease = !extend && this.selectedNodeIds.size > 1 && this.selectedNodeIds.has(nodeId);
+    if (extend) {
+      this.toggleInSelection(nodeId);
+    } else if (!narrowOnRelease) {
+      this.selectOnly(nodeId);
+      this.updateSelectionStyles();
+    }
+    const elements = this.nodeElements.get(nodeId);
+    if (!elements) return;
+    const bounds = elements.rect.getBoundingClientRect();
+    const offsetX = e.clientX - bounds.left;
+    const offsetY = e.clientY - bounds.top;
+    let ghost = null;
+    let longPress = 0;
+    this.trackPointer(e, {
+      move: (move) => {
+        const distance = Math.max(Math.abs(move.clientX - e.clientX), Math.abs(move.clientY - e.clientY));
+        if (distance > LONG_PRESS_MOVE_THRESHOLD) window.clearTimeout(longPress);
+        if (nodeId === "root") return;
+        const threshold = e.pointerType === "mouse" ? DRAG_THRESHOLD : LONG_PRESS_MOVE_THRESHOLD;
+        if (!ghost && distance > threshold) ghost = this.createGhost(nodeId);
+        if (!ghost) return;
+        const { x, y } = this.clientToMap(move.clientX - offsetX, move.clientY - offsetY);
+        ghost.setAttribute("transform", `translate(${x}, ${y}) scale(0.9)`);
+        const moving = this.selectedNodeIds.has(nodeId) ? this.selectedNodeIds : /* @__PURE__ */ new Set([nodeId]);
+        this.setDropTarget(this.findDropTarget(move.clientX, move.clientY, moving));
+      },
+      end: (up) => {
+        window.clearTimeout(longPress);
+        const target = this.dropTarget;
+        this.setDropTarget(null);
+        if (ghost) {
+          ghost.remove();
+          if (up && target) this.dropNodes(nodeId, target);
+        } else if (up && narrowOnRelease) {
+          this.selectOnly(nodeId);
+          this.updateSelectionStyles();
+        }
+      }
+    });
+    if (e.pointerType !== "mouse") {
+      longPress = window.setTimeout(() => {
+        var _a;
+        if (ghost) return;
+        (_a = this.cancelPointerAction) == null ? void 0 : _a.call(this);
+        this.openNodeMenu(nodeId, e.clientX, e.clientY);
+      }, LONG_PRESS_MS);
+    }
+  }
+  createGhost(nodeId) {
+    const node = findNodeById(this.root, nodeId);
+    if (!node || !this.g) return null;
+    const ghost = this.g.createSvg("g", { cls: "mindmap-ghost-node" });
+    this.drawNodeBox(ghost, node);
+    return ghost;
+  }
+  // ---------------------------------------------------------------- drop targets
+  clientToMap(clientX, clientY) {
+    var _a, _b, _c;
+    const pane = (_a = this.svg) == null ? void 0 : _a.getBoundingClientRect();
+    return {
+      x: (clientX - ((_b = pane == null ? void 0 : pane.left) != null ? _b : 0) - this.panX) / this.zoom,
+      y: (clientY - ((_c = pane == null ? void 0 : pane.top) != null ? _c : 0) - this.panY) / this.zoom
+    };
+  }
+  /** What dropping at a point (relative to the node) would do, or null when it is out of reach. */
+  dropZone(node, x, y) {
+    const width = this.getNodeWidth(node.text);
+    const zone = (mode, rootSide = null) => ({ mode, rootSide });
+    const insideX = x >= 0 && x <= width;
+    const insideY = y >= 0 && y <= NODE_HEIGHT;
+    const isRoot = node === this.root;
+    if (!isRoot && insideX && !insideY) {
+      if (y >= -SIBLING_DROP_GAP && y < 0) return zone("above");
+      if (y <= NODE_HEIGHT + SIBLING_DROP_GAP && y > 0) return zone("below");
+      return null;
+    }
+    if (!insideY) return null;
+    const beforeLeft = x < 0 && x >= -BRANCH_GAP;
+    const afterRight = x > width && x <= width + BRANCH_GAP;
+    if (isRoot && this.isRadial) {
+      if (beforeLeft || insideX && x < width * 0.4) return zone("child", "left");
+      if (afterRight || insideX && x > width * 0.6) return zone("child", "right");
+      return insideX ? zone("replace") : null;
+    }
+    const growsLeft = this.isRadial && this.sideOf(node.id) === "left";
+    if (!insideX) return (growsLeft ? beforeLeft : afterRight) ? zone("child") : null;
+    if (isRoot) return zone(x > width * 0.6 ? "child" : "replace");
+    if (y < NODE_HEIGHT * 0.3) return zone("above");
+    if (y > NODE_HEIGHT * 0.7) return zone("below");
+    return zone((growsLeft ? x < width * 0.28 : x > width * 0.72) ? "child" : "replace");
+  }
+  findDropTarget(clientX, clientY, moving) {
+    var _a, _b;
+    if (this.isUnreadable) return null;
+    const point = this.clientToMap(clientX, clientY);
+    const candidates = [];
+    const visit = (node) => {
+      var _a2, _b2;
+      if (moving.has(node.id)) return;
+      const x = point.x - ((_a2 = node.x) != null ? _a2 : 0);
+      const y = point.y - ((_b2 = node.y) != null ? _b2 : 0);
+      const zone = this.dropZone(node, x, y);
+      if (zone) {
+        const distance = Math.hypot(x - this.getNodeWidth(node.text) / 2, y - NODE_HEIGHT / 2);
+        candidates.push({ target: { node, ...zone }, distance });
+      }
+      if (!node.collapsed) node.children.forEach(visit);
+    };
+    visit(this.root);
+    candidates.sort((a, b) => a.distance - b.distance);
+    return (_b = (_a = candidates[0]) == null ? void 0 : _a.target) != null ? _b : null;
+  }
+  setDropTarget(target) {
+    var _a, _b, _c, _d;
+    const current = this.dropTarget;
+    if ((current == null ? void 0 : current.node) === (target == null ? void 0 : target.node) && (current == null ? void 0 : current.mode) === (target == null ? void 0 : target.mode) && (current == null ? void 0 : current.rootSide) === (target == null ? void 0 : target.rootSide)) {
+      return;
+    }
+    this.dropTarget = target;
+    (_a = this.dropIndicatorEl) == null ? void 0 : _a.remove();
+    this.dropIndicatorEl = null;
+    for (const { rect } of this.nodeElements.values()) rect.classList.remove("drag-target", "replace-target");
+    const elements = target ? this.nodeElements.get(target.node.id) : null;
+    if (!target || !elements || !this.g) return;
+    const width = this.getNodeWidth(target.node.text);
+    const transform = `translate(${(_b = target.node.x) != null ? _b : 0}, ${(_c = target.node.y) != null ? _c : 0})`;
+    const cls = ["drag-indicator-line", "is-visible"];
+    if (target.mode === "replace") {
+      elements.rect.classList.add("replace-target");
+    } else if (target.mode === "child") {
+      elements.rect.classList.add("drag-target");
+      const growsLeft = ((_d = target.rootSide) != null ? _d : this.isRadial ? this.sideOf(target.node.id) : "right") === "left";
+      const radius = 24;
+      const dx = radius * Math.cos(Math.PI / 12);
+      const dy = radius * Math.sin(Math.PI / 12);
+      const x = growsLeft ? 20 - dx : width - 20 + dx;
+      const d = `M ${x},${20 - dy} A ${radius},${radius} 0 0 ${growsLeft ? 0 : 1} ${x},${20 + dy}`;
+      this.dropIndicatorEl = this.g.createSvg("path", { cls, attr: { d, fill: "none", transform } });
+    } else {
+      const y = target.mode === "above" ? -DROP_LINE_GAP : NODE_HEIGHT + DROP_LINE_GAP;
+      this.dropIndicatorEl = this.g.createSvg("line", {
+        cls,
+        attr: { x1: width / 2 - 40, x2: width / 2 + 40, y1: y, y2: y, transform }
+      });
+    }
+  }
+  /** Notes from the file explorer and text from anywhere can be dropped onto the map. */
+  registerExternalDrop(container) {
+    const none = /* @__PURE__ */ new Set();
+    this.registerDomEvent(container, "dragover", (e) => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      this.setDropTarget(this.findDropTarget(e.clientX, e.clientY, none));
+    });
+    this.registerDomEvent(container, "dragleave", (e) => {
+      const next = e.relatedTarget;
+      if (!next || !container.contains(next)) this.setDropTarget(null);
+    });
+    this.registerDomEvent(container, "drop", (e) => {
+      e.preventDefault();
+      const target = this.findDropTarget(e.clientX, e.clientY, none);
+      this.setDropTarget(null);
+      const text = target ? this.droppedText(e) : null;
+      if (!target || !text) return;
+      if (target.mode === "replace") this.setNodeText(target.node.id, text);
+      else if (target.mode === "child") this.addChildNode(target.node.id, text, target.rootSide);
+      else this.addSiblingNode(target.node.id, text, target.mode);
+    });
+  }
+  droppedText(e) {
+    var _a, _b, _c, _d, _e;
+    const { dragManager } = this.app;
+    const context = (_a = dragManager == null ? void 0 : dragManager.viewDragContext) != null ? _a : dragManager == null ? void 0 : dragManager.activeDrag;
+    for (const file2 of [context == null ? void 0 : context.file, (_b = dragManager == null ? void 0 : dragManager.draggable) == null ? void 0 : _b.file]) {
+      if (file2 instanceof import_obsidian5.TFile) return this.linkTo(file2);
+    }
+    const text = (_c = e.dataTransfer) == null ? void 0 : _c.getData("text/plain").replace(/\s+/g, " ").trim();
+    if (!text || text.length >= 200) return null;
+    const linkPath = (_e = (_d = parseWikiLink(text)) == null ? void 0 : _d.path) != null ? _e : text.replace(/^\[.*\]\((.*)\)$/, "$1").split("#")[0];
+    const file = linkPath ? this.app.metadataCache.getFirstLinkpathDest(linkPath, this.sourcePath) : null;
+    return file ? this.linkTo(file) : text;
+  }
+  // ---------------------------------------------------------------- viewport
+  /** Keep the SVG clip rect matched to the visible map pane size. */
+  syncViewportClip() {
+    var _a, _b, _c, _d;
+    const pane = this.svgContainerEl;
+    (_b = this.clipRect) == null ? void 0 : _b.setAttribute("width", String(Math.max(1, (_a = pane == null ? void 0 : pane.clientWidth) != null ? _a : 0)));
+    (_d = this.clipRect) == null ? void 0 : _d.setAttribute("height", String(Math.max(1, (_c = pane == null ? void 0 : pane.clientHeight) != null ? _c : 0)));
+  }
+  updateTransform() {
+    var _a;
+    (_a = this.g) == null ? void 0 : _a.setAttribute("transform", `translate(${this.panX}, ${this.panY}) scale(${this.zoom})`);
+    this.positionEditor();
+  }
+  /** Zooms while keeping the point under the cursor in place. */
+  zoomAt(clientX, clientY, zoom) {
+    const point = this.clientToMap(clientX, clientY);
+    const next = Math.max(0.1, Math.min(zoom, 5));
+    this.panX += point.x * (this.zoom - next);
+    this.panY += point.y * (this.zoom - next);
+    this.zoom = next;
+    this.updateTransform();
+  }
+  /** Pan just enough so the node fits in the visible map pane. */
+  ensureNodeInView(nodeId) {
+    var _a;
+    const elements = this.nodeElements.get(nodeId);
+    const pane = (_a = this.svgContainerEl) == null ? void 0 : _a.getBoundingClientRect();
+    if (!elements || !pane || pane.width === 0 || pane.height === 0) return;
+    const node = elements.group.getBoundingClientRect();
+    const padding = 24;
+    const shift = (start, end, size) => {
+      if (end - start > size - 2 * padding || start < padding) return padding - start;
+      return end > size - padding ? size - padding - end : 0;
+    };
+    const dx = shift(node.left - pane.left, node.right - pane.left, pane.width);
+    const dy = shift(node.top - pane.top, node.bottom - pane.top, pane.height);
+    if (dx === 0 && dy === 0) return;
+    this.panX += dx;
+    this.panY += dy;
+    this.updateTransform();
+  }
+  // ---------------------------------------------------------------- drawing
+  render() {
+    var _a, _b;
+    const g = this.g;
+    if (!g) return;
+    this.hideTooltip();
+    (_a = this.cancelPointerAction) == null ? void 0 : _a.call(this);
+    (_b = this.svgContainerEl) == null ? void 0 : _b.classList.toggle("is-unreadable", this.isUnreadable);
+    g.replaceChildren();
+    this.nodeElements.clear();
+    this.syncViewportClip();
+    if (this.isUnreadable) return;
+    this.branchSides = layoutTree(this.root, this.isRadial, (text) => this.getNodeWidth(text));
+    this.drawConnections(g, this.root);
+    this.drawNodes(g, this.root);
+    this.updateTransform();
+  }
+  drawConnections(g, node) {
+    var _a, _b, _c, _d;
+    if (node.collapsed) return;
+    const left = (_a = node.x) != null ? _a : 0;
+    const right = left + this.getNodeWidth(node.text);
+    const y1 = ((_b = node.y) != null ? _b : 0) + NODE_HEIGHT / 2;
+    for (const child of node.children) {
+      const toLeft = this.sideOf(child.id) === "left";
+      const x1 = toLeft ? left : right;
+      const x2 = ((_c = child.x) != null ? _c : 0) + (toLeft ? this.getNodeWidth(child.text) : 0);
+      const y2 = ((_d = child.y) != null ? _d : 0) + NODE_HEIGHT / 2;
+      const middle = (x1 + x2) / 2;
+      const d = `M ${x1} ${y1} C ${middle} ${y1}, ${middle} ${y2}, ${x2} ${y2}`;
+      g.createSvg("path", { cls: "mindmap-connection", attr: { d } });
+      this.drawConnections(g, child);
+    }
+  }
+  drawNodes(g, node) {
+    var _a, _b;
+    const group = g.createSvg("g", {
+      attr: { transform: `translate(${(_a = node.x) != null ? _a : 0}, ${(_b = node.y) != null ? _b : 0})`, "data-node-id": node.id }
+    });
+    if (node.children.length > 0) {
+      const growsLeft = this.sideOf(node.id) === "left";
+      const cx = growsLeft ? -10 : this.getNodeWidth(node.text) + 10;
+      group.createSvg("circle", { cls: "mindmap-node-toggle", attr: { cx, cy: 20, r: 8 } });
+      const symbol = group.createSvg("text", {
+        cls: "mindmap-node-toggle-symbol",
+        attr: { x: cx, y: 23.5, "text-anchor": "middle" }
+      });
+      symbol.textContent = node.collapsed ? "+" : "-";
+      group.createSvg("circle", {
+        cls: "mindmap-node-toggle-hit",
+        attr: { cx, cy: 20, r: 15, fill: "white", "fill-opacity": 0 }
+      });
+    }
+    const rect = this.drawNodeBox(group, node);
+    rect.classList.toggle("is-selected", this.selectedNodeIds.has(node.id));
+    this.nodeElements.set(node.id, { group, rect });
+    if (!node.collapsed) for (const child of node.children) this.drawNodes(g, child);
+  }
+  drawNodeBox(group, node) {
+    const width = this.getNodeWidth(node.text);
+    const radius = this.settings.nodeStyle === "rect" ? 4 : 20;
+    const rect = group.createSvg("rect", {
+      cls: "mindmap-node-rect",
+      attr: { rx: radius, ry: radius, width, height: NODE_HEIGHT }
+    });
+    const iconSpace = parseWikiLink(node.text) ? LINK_ICON_SIZE + LINK_ICON_GAP : 0;
+    const label = group.createSvg("text", {
+      cls: "mindmap-node-text",
+      attr: { x: (width + iconSpace) / 2, y: 25, "text-anchor": "middle" }
+    });
+    if (iconSpace > 0) {
+      const x = (width - this.getTextWidth(node.text) - iconSpace) / 2;
+      const y = (NODE_HEIGHT - LINK_ICON_SIZE) / 2;
+      group.createSvg("path", {
+        cls: "mindmap-node-link-icon",
+        attr: { d: LINK_ICON_PATH, transform: `translate(${x}, ${y}) scale(${LINK_ICON_SIZE / 24})` }
+      });
+    }
+    label.textContent = this.visibleText(node.text);
+    return rect;
+  }
+  isTruncated(text) {
+    return text.length > this.settings.maxNodeLength && Array.from(text).length > this.settings.maxNodeLength;
+  }
+  visibleText(nodeText) {
+    const text = linkDisplayText(nodeText);
+    if (!this.isTruncated(text)) return text;
+    return `${Array.from(text).slice(0, this.settings.maxNodeLength).join("")}...`;
+  }
+  /** Width that fits the text as it is really drawn, whatever the script or font. */
+  getNodeWidth(text) {
+    const iconSpace = parseWikiLink(text) ? LINK_ICON_SIZE + LINK_ICON_GAP : 0;
+    return Math.max(MIN_NODE_WIDTH, this.getTextWidth(text) + iconSpace + NODE_PADDING);
+  }
+  getTextWidth(text) {
+    var _a, _b, _c;
+    const visible = this.visibleText(text);
+    let width = this.textWidths.get(visible);
+    if (width === void 0) {
+      (_a = this.measureContext) != null ? _a : this.measureContext = this.createMeasureContext();
+      width = Math.ceil((_c = (_b = this.measureContext) == null ? void 0 : _b.measureText(visible).width) != null ? _c : visible.length * 10);
+      this.textWidths.set(visible, width);
+    }
+    return width;
+  }
+  createMeasureContext() {
+    const context = createEl("canvas").getContext("2d");
+    if (!context || !this.g) return context;
+    const sample = this.g.createSvg("text", { cls: "mindmap-node-text" });
+    const style = this.containerEl.win.getComputedStyle(sample);
+    context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    sample.remove();
+    return context;
+  }
+  // ---------------------------------------------------------------- tooltip
+  updateTooltip(nodeId, clientX, clientY) {
+    var _a;
+    const node = nodeId && this.settings.showHoverPreview ? findNodeById(this.root, nodeId) : null;
+    const text = node ? linkDisplayText(node.text) : "";
+    if (!text || !this.isTruncated(text)) {
+      this.hideTooltip();
+      return;
+    }
+    (_a = this.tooltipEl) != null ? _a : this.tooltipEl = this.containerEl.doc.body.createDiv({ cls: "mindmap-tooltip" });
+    this.tooltipEl.textContent = text;
+    this.tooltipEl.setCssStyles({ left: `${clientX + 15}px`, top: `${clientY + 15}px` });
+  }
+  hideTooltip() {
+    var _a;
+    (_a = this.tooltipEl) == null ? void 0 : _a.remove();
+    this.tooltipEl = null;
+  }
+};
+
+// src/core/main.ts
+var MindMapPlugin = class extends import_obsidian6.Plugin {
+  constructor() {
+    super(...arguments);
+    /** Renames are handled one after another so two of them never write the same map at once. */
+    this.renameQueue = Promise.resolve();
+  }
+  async onload() {
+    await this.loadSettings();
+    this.registerView(VIEW_TYPE_MIND_MAP, (leaf) => new MindMapView(leaf, this));
+    this.registerExtensions(["mindmap"], VIEW_TYPE_MIND_MAP);
+    this.addRibbonIcon("network", "Create new mind map", () => {
+      void this.createMindMap("Untitled", createEmptyMindMap().root);
+    });
+    this.addSettingTab(new MindMapSettingTab(this.app, this));
+    this.addCommand({
+      id: "import-markdown",
+      name: "Import current note",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if ((file == null ? void 0 : file.extension) !== "md") return false;
+        if (!checking) void this.importNote(file);
+        return true;
+      }
+    });
+    this.addCommand({
+      id: "import-opml",
+      name: "Import OPML",
+      callback: () => {
+        pickOpmlFile((name, content) => {
+          void importOpml(this.app, this.settings, name, content).then((root) => {
+            if (root) return this.createMindMap(sanitizeFileName(name.replace(/\.opml$/i, "")), root);
+          });
+        });
+      }
+    });
+    this.registerEvent(
+      this.app.vault.on("rename", (file, oldPath) => {
+        if (!(file instanceof import_obsidian6.TFile)) return;
+        this.renameQueue = this.renameQueue.then(() => this.updateLinksAfterRename(file, oldPath)).catch((error) => console.error("Simple Mindmap: could not update links after a rename", error));
       })
     );
   }
-  onClose() {
-    const { contentEl } = this;
-    contentEl.empty();
+  async loadSettings() {
+    const data = await this.loadData();
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, data != null ? data : {});
+    this.settings.hotkeys = Object.assign({}, DEFAULT_SETTINGS.hotkeys, data == null ? void 0 : data.hotkeys);
+    if (this.settings.layoutMode !== "radial") this.settings.layoutMode = "outline";
+  }
+  async saveSettings() {
+    await this.saveData(this.settings);
+  }
+  openViews() {
+    return this.app.workspace.getLeavesOfType(VIEW_TYPE_MIND_MAP).map((leaf) => leaf.view).filter((view) => view instanceof MindMapView);
+  }
+  /** Applies changed settings to every open mind map. */
+  refreshViews() {
+    for (const view of this.openViews()) view.applySettings();
+  }
+  /** Creates a new `.mindmap` file (never overwrites one) and opens it. */
+  async createMindMap(baseName, root) {
+    try {
+      const content = serializeMindMap({ root });
+      const file = await createUniqueFile(this.app, this.settings.exportFolder, baseName, "mindmap", content);
+      await this.app.workspace.getLeaf("tab").openFile(file);
+    } catch (error) {
+      new import_obsidian6.Notice(`Error creating mind map: ${errorMessage(error)}`);
+    }
+  }
+  async importNote(file) {
+    const content = await this.app.vault.read(file);
+    await this.createMindMap(file.basename, markdownToMindMap(content, file.basename));
+  }
+  /** Keeps `[[links]]` inside mind maps working when their target is renamed or moved. */
+  async updateLinksAfterRename(file, oldPath) {
+    const { metadataCache, vault } = this.app;
+    const newPath = file.path;
+    const updaterFor = (mapPath) => (text) => rewriteWikiLinks(
+      text,
+      (linkPath) => renamedLinkPath(
+        linkPath,
+        oldPath,
+        newPath,
+        metadataCache.fileToLinktext(file, mapPath, true),
+        (path) => {
+          var _a, _b;
+          return (_b = (_a = metadataCache.getFirstLinkpathDest(path, mapPath)) == null ? void 0 : _a.path) != null ? _b : null;
+        }
+      )
+    );
+    const openPaths = /* @__PURE__ */ new Set();
+    for (const view of this.openViews()) {
+      if (!view.file) continue;
+      openPaths.add(view.file.path);
+      view.updateNodeTexts(updaterFor(view.file.path));
+    }
+    for (const map of collectFiles(this.app, "mindmap")) {
+      if (openPaths.has(map.path)) continue;
+      const updateText = updaterFor(map.path);
+      const updateContent = (content) => {
+        const data = parseMindMapFile(content);
+        if (!data) return content;
+        let changed = false;
+        walkTree(data.root, (node) => {
+          const text = updateText(node.text);
+          if (text === node.text) return;
+          node.text = text;
+          changed = true;
+        });
+        return changed ? serializeMindMap(data) : content;
+      };
+      const current = await vault.cachedRead(map);
+      if (updateContent(current) !== current) await vault.process(map, updateContent);
+    }
   }
 };

@@ -5,6 +5,47 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-22
+
+### Added
+
+- **OPML import and export** — exchange outlines with Scrivener and other outliners. Document text (`_note`) can be turned into linked notes on import and is included on export.
+- Redo with `Ctrl/Cmd + Shift + Z` or `Ctrl/Cmd + Y`.
+- Drag several selected nodes at once.
+- Linked notes are shown with an icon and their plain name instead of `[[brackets]]`.
+- Radial layout: `Shift + Left/Right` follows the screen and moves topics across the center to the other side.
+- Automated tests, type check, and the Obsidian community lint rules (`npm run check`).
+
+### Fixed: data safety
+
+- Undo after opening another mind map in the same tab no longer overwrites it with the previous map.
+- Damaged files and sync conflicts are shown as unreadable and are never overwritten. Files with Windows line endings can be read.
+- Opening a mind map without editing it no longer changes the file.
+- "Import current note" creates a new mind map instead of replacing one that is open. Importing from the toolbar can be undone.
+- Renaming a linked note from a node also updates the links in all other notes. Pointing a node to another existing note renames nothing.
+- Renaming a mind map no longer changes links to a note with the same name. Links with folders and headings are kept up to date when notes are renamed or moved.
+- Dropping several selected nodes into their own branch no longer deletes them; moving nodes with different parents only moves the selected ones.
+- Links set with "Search & link note" are saved right away, and text being typed is kept when the tab closes.
+
+### Fixed: usability
+
+- Node width follows the real text width ([#1](https://github.com/Creative781/obsimap/issues/1), reported with a proposed fix by @Tahvok).
+- The keyboard keeps working after undoing a new node; adding a node is a single undo step; Escape removes a node that was just added.
+- The drag preview follows the pointer, zooming keeps the point under the pointer in place, and dragging works more reliably on touch screens.
+- Enter no longer ends editing while a Korean, Japanese, or Chinese character is being composed. Letter hotkeys work with a Korean layout.
+- Hotkeys no longer react while a dialog is open, and changed or cleared movement hotkeys are respected.
+- Mind maps can be edited in popout windows.
+- Choosing the vault root as export folder works; names with special characters no longer prevent creating notes.
+- The file explorer no longer shows two overlapping "MINDMAP" labels.
+- Settings apply to every open mind map, and the support links are visible again in Obsidian 1.13+.
+- Tags such as `#tag` are no longer turned into headings in full notes, and code blocks are ignored when importing notes.
+
+### Changed
+
+- Large maps are faster: moving the selection no longer redraws the map, and redrawing no longer accumulates event listeners.
+- Node positions are no longer stored in the file, which makes sync conflicts less likely.
+- Source code split into smaller modules.
+
 ## [1.1.7] - 2026-07-19
 
 ### Fixed

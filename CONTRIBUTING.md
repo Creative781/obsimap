@@ -20,7 +20,7 @@ Install the built plugin in a test vault:
 
 1. Fork the repository and create a feature branch.
 2. Keep changes focused; avoid unrelated refactors.
-3. Run `npm run build` before submitting.
+3. Run `npm run check` (types, lint, tests) and `npm run build` before submitting.
 4. Describe what changed and how to test it in the PR.
 
 ## Versioning
