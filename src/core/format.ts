@@ -1,4 +1,4 @@
-import type { MindMapData, MindMapNode } from "../shared/types";
+import { NODE_COLORS, type MindMapData, type MindMapNode } from "../shared/types";
 import { createNodeId } from "./tree";
 
 /** Reading and writing the `.mindmap` file format (frontmatter + fenced JSON). */
@@ -46,6 +46,9 @@ function normalizeNode(value: unknown, parentId: string | null, usedIds: Set<str
 
     const text = typeof value.text === "string" ? value.text : typeof value.text === "number" ? String(value.text) : "";
     const node: MindMapNode = { ...value, id, text, children };
+    if (typeof node.note !== "string" || node.note === "") delete node.note;
+    if (node.expanded !== true) delete node.expanded;
+    if (node.color === undefined || !NODE_COLORS.includes(node.color)) delete node.color;
     if (parentId !== null) node.parent = parentId;
     return node;
 }

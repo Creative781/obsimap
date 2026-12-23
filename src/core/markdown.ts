@@ -1,5 +1,5 @@
 import type { MindMapNode } from "../shared/types";
-import { parseWikiLink } from "./links";
+import { linkDisplayText, parseWikiLink } from "./links";
 import { createNodeId } from "./tree";
 
 const INDENT = "    ";
@@ -57,32 +57,52 @@ export function mindMapToOutline(root: MindMapNode): string {
     return root.children.map((c) => render(c, 0)).join("");
 }
 
-function embedNoteContent(content: string, indent: string): string {
-    let inFence = false;
-    return content
-        .split(/\r?\n/)
-        .map((line) => {
-            if (FENCE.test(line)) inFence = !inFence;
-            // Headings cannot live inside a list, so show them as bold lines. Tags (#tag) stay as they are.
-            const heading = inFence ? null : line.match(/^\s*#{1,6}\s+(.*)/);
-            return heading ? `${indent}**◈ ${heading[1].trim()}**` : `${indent}${line}`;
+const MAX_HEADING = 6;
+
+/** Heading of a level; Markdown has only six, so anything deeper becomes a bold line. */
+function headingLine(level: number, text: string): string {
+    return level <= MAX_HEADING ? `${"#".repeat(level)} ${text}` : `**${text}**`;
+}
+
+/** Moves the headings of a text below the heading it belongs to, keeping their order of rank. */
+function nestHeadings(content: string, parentLevel: number): string {
+    const lines = stripBlankEdges(content).split(/\r?\n/);
+    const headings = new Map<number, { level: number; text: string }>();
+    let fence: string | null = null;
+    lines.forEach((line, index) => {
+        const mark = line.match(FENCE)?.[1];
+        if (mark) fence = fence === null ? mark : fence === mark ? null : fence;
+        // Tags (#tag) and comments in code are not headings.
+        const heading = mark || fence !== null ? null : line.match(/^ {0,3}(#{1,6})[ \t]+(.*)/);
+        if (heading) headings.set(index, { level: heading[1].length, text: heading[2].trim() });
+    });
+    const top = Math.min(...Array.from(headings.values(), ({ level }) => level));
+    return lines
+        .map((line, index) => {
+            const heading = headings.get(index);
+            return heading ? headingLine(parentLevel + 1 + heading.level - top, heading.text) : line;
         })
         .join("\n");
 }
 
-/** Outline of the whole map with the content of linked notes placed below their nodes. */
+function stripBlankEdges(text: string): string {
+    return text.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd();
+}
+
+/** The whole map as one text: nodes become headings of their level, followed by linked notes and memos. */
 export async function mindMapToFullNote(
     root: MindMapNode,
     readLinkedNote: (linkPath: string) => Promise<string | null>
 ): Promise<string> {
-    const render = async (node: MindMapNode, level: number): Promise<string> => {
-        const indent = INDENT.repeat(level);
-        let markdown = `${indent}- **${node.text}**\n`;
+    const parts: string[] = [];
+    const add = async (node: MindMapNode, level: number): Promise<void> => {
+        parts.push(headingLine(level, linkDisplayText(node.text).trim() || "Untitled"));
         const link = parseWikiLink(node.text);
-        const content = link ? await readLinkedNote(link.path) : null;
-        if (content !== null) markdown += `${embedNoteContent(content, indent + INDENT)}\n`;
-        for (const child of node.children) markdown += await render(child, level + 1);
-        return markdown;
+        for (const text of [link ? await readLinkedNote(link.path) : null, node.note]) {
+            if (text?.trim()) parts.push(nestHeadings(text, level));
+        }
+        for (const child of node.children) await add(child, level + 1);
     };
-    return render(root, 0);
+    await add(root, 1);
+    return `${parts.join("\n\n")}\n`;
 }

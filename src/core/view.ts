@@ -1,13 +1,16 @@
 import { App, Menu, Notice, setIcon, setTooltip, TextFileView, TFile, WorkspaceLeaf } from "obsidian";
-import { VIEW_TYPE_MIND_MAP, type MindMapData, type MindMapNode, type MindMapSettings } from "../shared/types";
+import { NODE_COLORS, VIEW_TYPE_MIND_MAP, type MindMapData, type MindMapNode, type MindMapSettings } from "../shared/types";
 import { createEmptyMindMap, mindMapToJson, parseMindMapFile, parseMindMapJson, serializeMindMap } from "./format";
 import { mainKey, matchesHotkey } from "./hotkeys";
-import { BRANCH_GAP, layoutTree, NODE_HEIGHT, SIBLING_DROP_GAP } from "./layout";
+import { BRANCH_GAP, layoutTree, mapBounds, NODE_HEIGHT, nodeBounds, SIBLING_DROP_GAP, type NodeSize } from "./layout";
 import { linkDisplayText, parseWikiLink, sanitizeFileName } from "./links";
 import type MindMapPlugin from "./main";
+import { applyTheme, MapPainter } from "./map-painter";
 import { markdownToMindMap, mindMapToFullNote, mindMapToOutline } from "./markdown";
 import { NoteSuggestModal, RenameModal } from "./modals";
+import { NodeText } from "./node-text";
 import { exportOpml, importOpml, pickOpmlFile } from "./opml-files";
+import { ScriveningsView, type ScriveningsHost } from "./scrivenings";
 import {
     createNodeId,
     demoteNodes,
@@ -19,6 +22,8 @@ import {
     promoteNodes,
     removeNodes,
     reorderNodes,
+    swapContents,
+    updateTexts,
     walkTree,
     type DropMode,
     type Side,
@@ -62,16 +67,16 @@ const LONG_PRESS_MS = 500;
 const LONG_PRESS_MOVE_THRESHOLD = 10;
 const DRAG_THRESHOLD = 5;
 const HISTORY_LIMIT = 50;
-const NODE_PADDING = 40;
-const MIN_NODE_WIDTH = 120;
 /** Distance of the above/below line from the node, similar to the mark for dropping beside it. */
 const DROP_LINE_GAP = 6;
-const LINK_ICON_SIZE = 14;
-const LINK_ICON_GAP = 6;
-/** Lucide "file-text" */
-const LINK_ICON_PATH =
-    "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7ZM14 2v4a2 2 0 0 0 2 2h4M10 9H8M16 13H8M16 17H8";
-const THEMES = ["default", "vibrant", "contrast"];
+/** Smallest distance between a node and the border of the pane when the map moves by itself. */
+const VIEW_PADDING = 24;
+/** Space to the left of a map that only grows to the right. */
+const OPENING_MARGIN = 80;
+const MEMO_ICON_SIZE = 10;
+/** Lucide "align-left" and "undo-2" */
+const MEMO_OPEN_PATH = "M21 6H3M15 12H3M17 18H3";
+const MEMO_CLOSE_PATH = "M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11";
 
 /** Element an event was sent to. Checks the node type because popout windows have their own `Element` class. */
 function targetElement(e: Event): Element | null {
@@ -97,18 +102,31 @@ export class MindMapView extends TextFileView {
     private zoom = 1;
     private panX = 0;
     private panY = 0;
+    /** The map was opened while its pane had no size yet, so it still has to be placed. */
+    private needsFraming = false;
 
     private svgContainerEl: HTMLElement | null = null;
     private svg: SVGSVGElement | null = null;
     private g: SVGGElement | null = null;
     private unreadableEl: HTMLElement | null = null;
+    private toolbarEl: HTMLElement | null = null;
     /** SVG clip rect matching the visible map pane (keeps nodes from painting into the sidebars). */
     private clipRect: SVGRectElement | null = null;
     private nodeElements = new Map<string, NodeElements>();
     private branchSides = new Map<string, Side>();
 
-    private measureContext: CanvasRenderingContext2D | null = null;
-    private textWidths = new Map<string, number>();
+    /** Texts of opened nodes. HTML elements above the drawing, kept between redraws. */
+    private cardLayerEl: HTMLElement | null = null;
+    private cards = new Map<string, NodeText>();
+    private cardObserver: ResizeObserver | null = null;
+    private scrivenings: ScriveningsView | null = null;
+    private scriveningsButton: HTMLElement | null = null;
+    /** State before the memo that is being written was changed; null once it is part of the history. */
+    private memoStart: HistoryEntry | null = null;
+    /** A node that was just added in the scrivenings view and is being named. */
+    private newSection: (NonNullable<EditSession["created"]> & { nodeId: string }) | null = null;
+
+    private painter = new MapPainter(() => this.settings);
 
     private edit: EditSession | null = null;
     private pendingCommit: Promise<void> = Promise.resolve();
@@ -176,6 +194,7 @@ export class MindMapView extends TextFileView {
         const draftText = draft?.input.value;
         const draftIsNew = Boolean(draft?.created);
         this.closeEditor();
+        if (clear) this.closeTexts();
 
         this.loadedData = data;
         this.isModified = false;
@@ -195,7 +214,7 @@ export class MindMapView extends TextFileView {
             this.dropMissingSelection();
         }
         this.render();
-        if (clear) this.ensureNodeInView("root");
+        if (clear) this.frameMap();
 
         const draftNode = draft && !draftIsNew ? findNodeById(this.root, draft.nodeId) : null;
         if (draftNode && draftText !== undefined) {
@@ -208,6 +227,7 @@ export class MindMapView extends TextFileView {
 
     clear(): void {
         this.closeEditor();
+        this.closeTexts();
         this.mindMapData = createEmptyMindMap();
         this.undoStack = [];
         this.redoStack = [];
@@ -239,21 +259,11 @@ export class MindMapView extends TextFileView {
     /** Rewrites node texts after linked notes were renamed. Not an undoable step, so history follows along. */
     updateNodeTexts(update: (text: string) => string): void {
         if (this.isUnreadable) return;
-        const apply = (root: MindMapNode): boolean => {
-            let changed = false;
-            walkTree(root, (node) => {
-                const text = update(node.text);
-                if (text === node.text) return;
-                node.text = text;
-                changed = true;
-            });
-            return changed;
-        };
         for (const entry of [...this.undoStack, ...this.redoStack]) {
             const data = parseMindMapJson(entry.json);
-            if (data && apply(data.root)) entry.json = mindMapToJson(data);
+            if (data && updateTexts(data.root, update)) entry.json = mindMapToJson(data);
         }
-        if (apply(this.root)) {
+        if (updateTexts(this.root, update)) {
             this.render();
             this.markModified();
         }
@@ -320,7 +330,7 @@ export class MindMapView extends TextFileView {
         container.empty();
         container.classList.add("mind-map-view");
 
-        const svgContainer = container.createDiv({ cls: "mindmap-svg-container" });
+        const svgContainer = container.createDiv({ cls: ["mindmap-svg-container", "mindmap-drawing"] });
         svgContainer.tabIndex = 0;
         this.svgContainerEl = svgContainer;
         this.buildToolbar(svgContainer);
@@ -343,6 +353,8 @@ export class MindMapView extends TextFileView {
         this.clipRect = clipPath.createSvg("rect", { attr: { x: 0, y: 0, width: 1, height: 1 } });
         this.g = svg.createSvg("g", { attr: { "clip-path": `url(#${clipId})` } }).createSvg("g");
 
+        this.cardLayerEl = svgContainer.createDiv({ cls: "mindmap-cards" });
+
         this.registerPointerEvents(svgContainer, svg);
         this.registerExternalDrop(svgContainer);
 
@@ -353,7 +365,16 @@ export class MindMapView extends TextFileView {
             this.detachWindowListeners?.();
             this.cancelPointerAction?.();
             this.hideTooltip();
+            this.closeTexts();
         });
+
+        const refreshLinks = (path?: string) => {
+            for (const card of this.cards.values()) card.refreshLinks(path);
+            this.scrivenings?.refreshLinks(path);
+        };
+        this.registerEvent(this.app.metadataCache.on("changed", (file) => refreshLinks(file.path)));
+        // Also covers notes that were created, deleted, or not indexed yet when the map was opened.
+        this.registerEvent(this.app.metadataCache.on("resolved", () => refreshLinks()));
 
         this.registerEvent(
             this.app.workspace.on("active-leaf-change", (leaf) => {
@@ -363,8 +384,7 @@ export class MindMapView extends TextFileView {
         );
         this.registerEvent(
             this.app.workspace.on("css-change", () => {
-                this.measureContext = null;
-                this.textWidths.clear();
+                this.painter.reset();
                 this.render();
             })
         );
@@ -374,13 +394,28 @@ export class MindMapView extends TextFileView {
             window.cancelAnimationFrame(resizeFrame);
             resizeFrame = window.requestAnimationFrame(() => {
                 this.syncViewportClip();
-                this.ensureNodeInView(this.selectedNodeId);
+                if (this.needsFraming) this.frameMap();
+                else this.ensureNodeInView(this.selectedNodeId);
             });
         });
         observer.observe(svgContainer);
+
+        // Opening the menu makes it wider, and the pane may become smaller.
+        const toolbarObserver = new ResizeObserver(() => this.placeToolbar(this.settings.toolbarPosition));
+        toolbarObserver.observe(svgContainer);
+        if (this.toolbarEl) toolbarObserver.observe(this.toolbarEl);
+        this.register(() => toolbarObserver.disconnect());
+
+        let cardFrame = 0;
+        this.cardObserver = new ResizeObserver(() => {
+            window.cancelAnimationFrame(cardFrame);
+            cardFrame = window.requestAnimationFrame(() => this.fitCards());
+        });
         this.register(() => {
             window.cancelAnimationFrame(resizeFrame);
+            window.cancelAnimationFrame(cardFrame);
             observer.disconnect();
+            this.cardObserver?.disconnect();
         });
 
         this.applySettings();
@@ -388,6 +423,8 @@ export class MindMapView extends TextFileView {
 
     private buildToolbar(parent: HTMLElement): void {
         const controls = parent.createDiv({ cls: ["mindmap-controls-floating", "is-collapsed"] });
+        this.toolbarEl = controls;
+        this.makeToolbarMovable(controls);
         const addButton = (container: HTMLElement, icon: string, tooltip: string, onClick: () => void) => {
             const button = container.createDiv({ cls: "mindmap-control-btn" });
             setIcon(button, icon);
@@ -406,25 +443,95 @@ export class MindMapView extends TextFileView {
         toggle.classList.add("toolbar-toggle-btn");
 
         const buttons = controls.createDiv({ cls: "toolbar-buttons" });
-        addButton(buttons, "lucide-file-input", "Import markdown", () => this.promptMarkdownImport());
-        addButton(buttons, "lucide-file-output", "Export markdown", () => void this.exportOutline());
+        const memos = addButton(buttons, "lucide-notebook-text", "Show or hide all memos", () => this.toggleAllMemos());
+        memos.classList.add("is-map-only");
+        this.scriveningsButton = addButton(buttons, "lucide-scroll-text", "Scrivenings view", () => this.toggleScrivenings());
         addButton(buttons, "lucide-file-text", "Full note", () => void this.exportFullNote());
-        addButton(buttons, "lucide-download", "Import OPML", () => this.promptOpmlImport());
-        addButton(buttons, "lucide-upload", "Export OPML", () => {
-            if (!this.isUnreadable) void exportOpml(this.app, this.settings, this.root, this.sourcePath);
+
+        const addMenuButton = (icon: string, tooltip: string, entries: Array<[string, string, () => void]>) => {
+            const button = addButton(buttons, icon, tooltip, () => {
+                const menu = new Menu();
+                for (const [title, itemIcon, onClick] of entries) {
+                    menu.addItem((item) => item.setTitle(title).setIcon(itemIcon).onClick(onClick));
+                }
+                menu.onHide(() => window.requestAnimationFrame(() => this.focusIfActive()));
+                const { left, bottom } = button.getBoundingClientRect();
+                menu.showAtPosition({ x: left, y: bottom + 6 }, this.containerEl.doc);
+            });
+        };
+        addMenuButton("lucide-download", "Import", [
+            ["Import Markdown", "lucide-file-text", () => this.promptMarkdownImport()],
+            ["Import OPML", "lucide-list-tree", () => this.promptOpmlImport()],
+        ]);
+        addMenuButton("lucide-upload", "Export", [
+            ["Export Markdown outline", "lucide-file-text", () => void this.exportOutline()],
+            ["Export OPML", "lucide-list-tree", () => this.exportOpml()],
+        ]);
+    }
+
+    /** The menu can be dragged out of the way; every map uses the same place. */
+    private makeToolbarMovable(toolbar: HTMLElement): void {
+        let wasDragged = false;
+        this.registerDomEvent(toolbar, "pointerdown", (e) => {
+            wasDragged = false;
+            const pane = this.svgContainerEl?.getBoundingClientRect();
+            if (e.button !== 0 || !pane) return;
+            const start = toolbar.getBoundingClientRect();
+            const threshold = e.pointerType === "mouse" ? DRAG_THRESHOLD : LONG_PRESS_MOVE_THRESHOLD;
+            this.trackPointer(e, {
+                move: (move) => {
+                    const dx = move.clientX - e.clientX;
+                    const dy = move.clientY - e.clientY;
+                    if (!wasDragged && Math.max(Math.abs(dx), Math.abs(dy)) <= threshold) return;
+                    wasDragged = true;
+                    this.settings.toolbarPosition = this.placeToolbar({
+                        x: start.left - pane.left + dx,
+                        y: start.top - pane.top + dy,
+                    });
+                },
+                end: () => {
+                    if (wasDragged) void this.plugin.saveSettings();
+                },
+            });
         });
+        // Otherwise dragging the menu would select the text behind it.
+        this.registerDomEvent(toolbar, "mousedown", (e) => e.preventDefault());
+        // Releasing the pointer after a drag must not press the button below it.
+        this.registerDomEvent(
+            toolbar,
+            "click",
+            (e) => {
+                if (!wasDragged) return;
+                wasDragged = false;
+                e.stopPropagation();
+                e.preventDefault();
+            },
+            { capture: true }
+        );
+    }
+
+    /** Puts the menu at a position, moved as far as needed to stay completely visible. */
+    private placeToolbar(position: { x: number; y: number } | null): { x: number; y: number } | null {
+        const toolbar = this.toolbarEl;
+        const pane = this.svgContainerEl;
+        if (!position || !toolbar || !pane || pane.clientWidth === 0) return position;
+        const margin = 8;
+        const x = Math.max(margin, Math.min(position.x, pane.clientWidth - toolbar.offsetWidth - margin));
+        const y = Math.max(margin, Math.min(position.y, pane.clientHeight - toolbar.offsetHeight - margin));
+        toolbar.setCssProps({ left: `${x}px`, top: `${y}px` });
+        return { x, y };
     }
 
     /** Redraws with the current plugin settings. */
     applySettings(): void {
-        for (const theme of THEMES) {
-            this.contentEl.classList.toggle(`theme-${theme}`, theme === this.settings.theme);
-        }
+        applyTheme(this.contentEl, this.settings.theme);
+        this.contentEl.setCssProps({ "--mindmap-memo-height": `${this.settings.memoMaxHeight}px` });
         this.render();
     }
 
     private focusContainer(): void {
-        this.svgContainerEl?.focus({ preventScroll: true });
+        if (this.scrivenings) this.scrivenings.el.focus({ preventScroll: true });
+        else this.svgContainerEl?.focus({ preventScroll: true });
     }
 
     /** Never pulls the focus away from another pane, a dialog, or a text that is being edited. */
@@ -463,6 +570,11 @@ export class MindMapView extends TextFileView {
         this.handleKeyDown(e);
     }
 
+    /** Keys pressed while a text field inside the map has the focus belong to that field. */
+    private isTextField(target: Element | null): boolean {
+        return Boolean(target?.closest("input, textarea"));
+    }
+
     private handleKeyDown(e: KeyboardEvent): void {
         const action = this.findKeyAction(e);
         if (!action) return;
@@ -495,6 +607,8 @@ export class MindMapView extends TextFileView {
             [hotkeys.createNote, () => void this.createNoteFromNode()],
             [hotkeys.openNote, () => void this.openLinkedNote(nodeId)],
             [hotkeys.toggleCollapse, () => this.toggleCollapse(this.selectedNodeIds)],
+            [hotkeys.toggleMemo, () => this.toggleMemo(nodeId, true)],
+            [hotkeys.toggleAllMemos, () => this.toggleAllMemos()],
         ];
         for (const [hotkey, action] of actions) {
             if (matchesHotkey(e, hotkey)) return action;
@@ -503,6 +617,7 @@ export class MindMapView extends TextFileView {
             return () => this.deleteNode(nodeId);
         }
 
+        if (this.scrivenings && key.startsWith("Arrow")) return () => this.navigateSections(key, hasCommand);
         if (key === "ArrowUp") return () => this.navigateSibling(-1, hasCommand);
         if (key === "ArrowDown") return () => this.navigateSibling(1, hasCommand);
         if (key === "ArrowLeft") return () => this.navigateSideways("left", hasCommand);
@@ -536,6 +651,7 @@ export class MindMapView extends TextFileView {
         for (const [id, { rect }] of this.nodeElements) {
             rect.classList.toggle("is-selected", this.selectedNodeIds.has(id));
         }
+        this.scrivenings?.showSelection(this.selectedNodeIds);
     }
 
     private toggleInSelection(nodeId: string): void {
@@ -559,6 +675,11 @@ export class MindMapView extends TextFileView {
         }
         this.updateSelectionStyles();
         this.ensureNodeInView(node.id);
+    }
+
+    private navigateSections(key: string, extendSelection: boolean): void {
+        const next = this.scrivenings?.neighbor(this.selectedNodeId, key);
+        if (next) this.goTo(findNodeById(this.root, next) ?? undefined, extendSelection);
     }
 
     private topToBottom(nodes: MindMapNode[]): MindMapNode[] {
@@ -673,7 +794,10 @@ export class MindMapView extends TextFileView {
      * swap meaning on the left side, and moving a root topic towards the center takes it to the other side.
      */
     private moveLevel(direction: "up" | "down", hotkey: string): void {
-        const mirrored = this.isRadial && /Arrow(Left|Right)$/.test(hotkey) && this.sideOf(this.selectedNodeId) === "left";
+        // In the scrivenings view nodes stay in their own text instead of changing sides.
+        const isTopic = findParentNode(this.root, this.selectedNodeId) === this.root;
+        if (this.scrivenings && direction === "up" && isTopic) return;
+        const mirrored = !this.scrivenings && this.isRadial && /Arrow(Left|Right)$/.test(hotkey) && this.sideOf(this.selectedNodeId) === "left";
         const up = (direction === "up") !== mirrored;
         this.mutate(() => {
             if (!up) return demoteNodes(this.root, this.selectedNodeIds, this.isRadial);
@@ -684,6 +808,8 @@ export class MindMapView extends TextFileView {
     }
 
     private toggleCollapse(ids: Iterable<string>): void {
+        // The scrivenings view always shows the complete text.
+        if (this.scrivenings) return;
         this.mutate(() => {
             let changed = false;
             for (const id of ids) {
@@ -717,7 +843,7 @@ export class MindMapView extends TextFileView {
                 const node = findNodeById(this.root, nodeId);
                 const other = findNodeById(this.root, target.node.id);
                 if (!node || !other) return false;
-                [node.text, other.text] = [other.text, node.text];
+                swapContents(node, other);
                 return true;
             }
             const mode = target.mode === "replace" ? "below" : target.mode;
@@ -732,6 +858,233 @@ export class MindMapView extends TextFileView {
             node.text = text;
             return true;
         });
+    }
+
+    // ---------------------------------------------------------------- memos and scrivenings
+
+    private readonly textHost: ScriveningsHost = {
+        app: this.app,
+        getSourcePath: () => this.sourcePath,
+        getMemo: (nodeId) => findNodeById(this.root, nodeId)?.note ?? "",
+        startMemo: (nodeId) => {
+            this.selectOnly(nodeId);
+            this.updateSelectionStyles();
+            this.memoStart = this.snapshot();
+        },
+        writeMemo: (nodeId, text) => this.writeMemo(nodeId, text),
+        leaveMemo: () => this.focusContainer(),
+        isToggleKey: (e) => matchesHotkey(e, this.settings.hotkeys.toggleMemo),
+        toggleMemo: (nodeId) => {
+            if (!this.scrivenings) this.toggleMemo(nodeId, false);
+        },
+        openLinkedNote: (nodeId) => void this.openLinkedNote(nodeId),
+        getTitle: (nodeId) => findNodeById(this.root, nodeId)?.text ?? "",
+        commitTitle: (nodeId, title) => this.commitTitle(nodeId, title),
+        cancelTitle: () => {
+            const created = this.newSection;
+            this.newSection = null;
+            this.suppressHotkeysUntil = Date.now() + 150;
+            if (created) this.restore(created.before);
+        },
+        selectNode: (nodeId, extend) => {
+            if (extend) {
+                this.toggleInSelection(nodeId);
+            } else if (this.selectedNodeIds.size === 1 || !this.selectedNodeIds.has(nodeId)) {
+                this.selectOnly(nodeId);
+                this.updateSelectionStyles();
+            }
+        },
+        nodesToDrag: (nodeId) => (this.selectedNodeIds.has(nodeId) ? this.selectedNodeIds : new Set([nodeId])),
+        openNode: (nodeId) => this.openOrEdit(nodeId),
+        trackPointer: (start, handlers) => this.trackPointer(start, handlers),
+        dropNodes: (nodeId, drop) => {
+            const node = findNodeById(this.root, drop.targetId);
+            const topic = this.root.children.find((child) => findNodeById(child, nodeId));
+            if (node) this.dropNodes(nodeId, { node, mode: drop.mode, rootSide: topic?.side ?? null });
+        },
+    };
+
+    private commitTitle(nodeId: string, title: string): void {
+        const created = this.newSection;
+        this.newSection = null;
+        this.suppressHotkeysUntil = Date.now() + 150;
+        const node = findNodeById(this.root, nodeId);
+        if (!node) return;
+        if (!created) {
+            if (title.trim()) this.changeText(nodeId, title);
+            return;
+        }
+        node.text = title.trim() === "" ? created.fallbackText : title;
+        this.pushHistory(created.before);
+        this.render();
+        this.markModified();
+    }
+
+    private openOrEdit(nodeId: string): void {
+        const link = parseWikiLink(findNodeById(this.root, nodeId)?.text ?? "");
+        if (link && this.app.metadataCache.getFirstLinkpathDest(link.path, this.sourcePath)) {
+            void this.openLinkedNote(nodeId);
+        } else {
+            this.editNode(nodeId);
+        }
+    }
+
+    private hasBody(node: MindMapNode): boolean {
+        if (node.note) return true;
+        const link = parseWikiLink(node.text);
+        return link !== null && this.app.metadataCache.getFirstLinkpathDest(link.path, this.sourcePath) !== null;
+    }
+
+    /** Opens every node that has a text. When all of them are open already, closes them. */
+    toggleAllMemos(): void {
+        if (this.scrivenings) return;
+        const changed = this.mutate(() => {
+            const nodes: MindMapNode[] = [];
+            walkTree(this.root, (node) => {
+                if (node.expanded || this.hasBody(node)) nodes.push(node);
+            });
+            const show = nodes.some((node) => !node.expanded);
+            for (const node of nodes) {
+                if (show) node.expanded = true;
+                else delete node.expanded;
+            }
+            return nodes.length > 0;
+        });
+        if (!changed && !this.isUnreadable) new Notice("No node has a memo or a linked note yet.");
+    }
+
+    private writeMemo(nodeId: string, text: string): void {
+        const node = findNodeById(this.root, nodeId);
+        if (!node || this.isUnreadable) return;
+        if (this.memoStart) {
+            this.pushHistory(this.memoStart);
+            this.memoStart = null;
+        }
+        if (text) node.note = text;
+        else delete node.note;
+        this.markModified();
+    }
+
+    /** Opens a node as a card with its text, or closes it again. */
+    private toggleMemo(nodeId: string, startWriting: boolean): void {
+        if (this.scrivenings) {
+            this.scrivenings.editText(nodeId);
+            return;
+        }
+        this.mutate(() => {
+            const node = findNodeById(this.root, nodeId);
+            if (!node) return false;
+            if (node.expanded) delete node.expanded;
+            else node.expanded = true;
+            this.selectOnly(nodeId);
+            return true;
+        });
+        if (startWriting) this.cards.get(nodeId)?.edit();
+    }
+
+    /** Switches between the map and the whole map as one continuous text. */
+    toggleScrivenings(): void {
+        const container = this.svgContainerEl;
+        if (!container || (!this.scrivenings && this.isUnreadable)) return;
+        if (this.edit) this.commitEdit(false);
+        if (this.scrivenings) {
+            this.closeScrivenings();
+            this.selectOnly(this.visibleAncestor(this.selectedNodeId));
+            this.render();
+            this.ensureNodeInView(this.selectedNodeId);
+        } else {
+            this.closeCards();
+            this.scrivenings = new ScriveningsView(container, this.textHost);
+            this.render();
+            if (this.selectedNodeId !== "root") this.scrivenings.scrollTo(this.selectedNodeId, "start");
+        }
+        container.classList.toggle("is-scrivenings", this.scrivenings !== null);
+        if (this.scriveningsButton) {
+            this.scriveningsButton.classList.toggle("is-active", this.scrivenings !== null);
+            setTooltip(this.scriveningsButton, this.scrivenings ? "Back to map" : "Scrivenings view");
+        }
+        this.focusIfActive();
+    }
+
+    private closeCards(): void {
+        for (const card of this.cards.values()) card.destroy();
+        this.cards.clear();
+    }
+
+    private closeScrivenings(): void {
+        const view = this.scrivenings;
+        this.scrivenings = null;
+        view?.destroy();
+    }
+
+    /** Node ids repeat between files, so texts must not outlive the map they belong to. */
+    private closeTexts(): void {
+        this.closeCards();
+        this.memoStart = null;
+        if (!this.scrivenings) return;
+        this.closeScrivenings();
+        this.svgContainerEl?.classList.remove("is-scrivenings");
+        this.scriveningsButton?.classList.remove("is-active");
+        if (this.scriveningsButton) setTooltip(this.scriveningsButton, "Scrivenings view");
+    }
+
+    /** Creates, updates and removes cards so that they match the opened nodes. */
+    private syncCards(): void {
+        const layer = this.cardLayerEl;
+        if (!layer) return;
+        const open = new Set<string>();
+        const visit = (node: MindMapNode) => {
+            if (node.expanded) {
+                open.add(node.id);
+                let card = this.cards.get(node.id);
+                if (!card) {
+                    card = new NodeText(layer, this.textHost, node.id);
+                    card.el.setAttribute("data-node-id", node.id);
+                    this.cards.set(node.id, card);
+                    this.cardObserver?.observe(card.el);
+                }
+                card.update(node);
+            }
+            if (!node.collapsed) node.children.forEach(visit);
+        };
+        visit(this.root);
+        for (const [id, card] of this.cards) {
+            if (open.has(id)) continue;
+            this.cards.delete(id);
+            this.cardObserver?.unobserve(card.el);
+            card.destroy();
+        }
+    }
+
+    private placeCards(): void {
+        for (const [id, card] of this.cards) {
+            const node = findNodeById(this.root, id);
+            if (!node) continue;
+            card.el.setCssStyles({
+                left: `${node.x ?? 0}px`,
+                top: `${(node.y ?? 0) + NODE_HEIGHT}px`,
+                width: `${this.sizeOf(node).width}px`,
+            });
+        }
+    }
+
+    /** Redraws after texts changed their height, without moving the selected node on screen. */
+    private fitCards(): void {
+        const fits = Array.from(this.cards).every(([id, card]) => {
+            const drawn = Number(this.nodeElements.get(id)?.rect.getAttribute("height"));
+            return drawn === NODE_HEIGHT + card.el.offsetHeight;
+        });
+        if (fits || this.scrivenings) return;
+        // Wait for the end of a drag; its last step redraws the map.
+        if (this.cancelPointerAction) return;
+        const before = findNodeById(this.root, this.selectedNodeId);
+        const { x = 0, y = 0 } = before ?? {};
+        this.render();
+        const { x: newX = 0, y: newY = 0 } = before ?? {};
+        this.panX += (x - newX) * this.zoom;
+        this.panY += (y - newY) * this.zoom;
+        this.updateTransform();
+        if (this.cards.get(this.selectedNodeId)?.isEditing) this.ensureNodeInView(this.selectedNodeId);
     }
 
     // ---------------------------------------------------------------- import and export
@@ -769,6 +1122,10 @@ export class MindMapView extends TextFileView {
         await this.exportNote("Outline", () => Promise.resolve(mindMapToOutline(this.root)));
     }
 
+    private exportOpml(): void {
+        if (!this.isUnreadable) void exportOpml(this.app, this.settings, this.root, this.sourcePath);
+    }
+
     private async exportFullNote(): Promise<void> {
         await this.exportNote("Full Note", () =>
             mindMapToFullNote(this.root, linkedNoteReader(this.app, this.sourcePath, this.settings.stripMetadata))
@@ -803,8 +1160,10 @@ export class MindMapView extends TextFileView {
 
     private async createNoteFromNode(): Promise<void> {
         const nodeId = this.selectedNodeId;
-        const text = findNodeById(this.root, nodeId)?.text.trim();
-        if (!text) return;
+        const source = findNodeById(this.root, nodeId);
+        const text = source?.text.trim();
+        if (!source || !text) return;
+        const memo = source.note ?? "";
 
         const link = parseWikiLink(text);
         if (link && this.app.metadataCache.getFirstLinkpathDest(link.path, this.sourcePath)) {
@@ -817,12 +1176,19 @@ export class MindMapView extends TextFileView {
             const path = joinPath(this.settings.exportFolder, `${name}.md`);
             await ensureFolder(this.app, this.settings.exportFolder);
             const existing = this.app.vault.getAbstractFileByPath(path);
-            const file = existing instanceof TFile ? existing : await this.app.vault.create(path, "");
+            const file = existing instanceof TFile ? existing : await this.app.vault.create(path, memo);
 
             // Keep the original wording visible when it could not be used as a file name.
             const alias = link ? link.alias : name === title || /[[\]|]/.test(title) ? null : title;
             const newLink = this.linkTo(file);
-            this.setNodeText(nodeId, alias ? newLink.replace("]]", `|${alias}]]`) : newLink);
+            this.mutate(() => {
+                const node = findNodeById(this.root, nodeId);
+                if (!node) return false;
+                node.text = alias ? newLink.replace("]]", `|${alias}]]`) : newLink;
+                // The memo now lives in the new note. Next to an existing note it stays in the map.
+                if (!existing && node.note === memo) delete node.note;
+                return true;
+            });
             await this.app.workspace.getLeaf("tab").openFile(file);
             new Notice(existing ? `Linked existing note: ${file.basename}` : `New note created and linked: ${file.basename}`);
         } catch (error) {
@@ -901,6 +1267,12 @@ export class MindMapView extends TextFileView {
     private openEditor(node: MindMapNode, created: EditSession["created"]): void {
         const container = this.svgContainerEl;
         if (!container) return;
+        if (this.scrivenings) {
+            this.newSection = created && { ...created, nodeId: node.id };
+            this.scrivenings.scrollTo(node.id, "nearest");
+            this.scrivenings.editTitle(node.id);
+            return;
+        }
         if (this.edit) this.commitEdit(false);
         this.hideTooltip();
 
@@ -954,6 +1326,7 @@ export class MindMapView extends TextFileView {
         if (!session) return;
         this.edit = null;
         window.visualViewport?.removeEventListener("resize", session.onViewportResize);
+        this.nodeElements.get(session.nodeId)?.group.classList.remove("is-editing");
         session.input.remove();
     }
 
@@ -984,8 +1357,13 @@ export class MindMapView extends TextFileView {
             this.markModified();
             return;
         }
-        const oldText = node.text;
-        if (typed === oldText) return;
+        this.changeText(nodeId, typed);
+    }
+
+    /** Changes a title; editing the target of a link renames the linked note. */
+    private changeText(nodeId: string, typed: string): void {
+        const oldText = findNodeById(this.root, nodeId)?.text;
+        if (oldText === undefined || typed === oldText) return;
         if (parseWikiLink(oldText) && parseWikiLink(typed)) {
             this.pendingCommit = this.renameLinkedNote(oldText, typed).then((ok) => {
                 if (ok) this.setNodeText(nodeId, typed);
@@ -1000,13 +1378,14 @@ export class MindMapView extends TextFileView {
         const container = this.svgContainerEl;
         const elements = session ? this.nodeElements.get(session.nodeId) : null;
         if (!session || !container || !elements) return;
+        elements.group.classList.add("is-editing");
         const node = elements.rect.getBoundingClientRect();
         const pane = container.getBoundingClientRect();
         session.input.setCssStyles({
             left: `${node.left - pane.left}px`,
             top: `${node.top - pane.top}px`,
             width: `${node.width}px`,
-            height: `${node.height}px`,
+            height: `${Math.min(node.height, NODE_HEIGHT * this.zoom)}px`,
             // At least 16px, otherwise iOS zooms the page when the field gets the focus.
             fontSize: `${Math.max(16, 14 * this.zoom)}px`,
         });
@@ -1030,6 +1409,15 @@ export class MindMapView extends TextFileView {
         add("Add child", "plus", () => this.addChildNode(nodeId));
         if (!isRoot) add("Delete", "trash", () => this.deleteNode(nodeId));
         menu.addSeparator();
+        const isOpen = findNodeById(this.root, nodeId)?.expanded;
+        const memoTitle = this.scrivenings ? "Write" : isOpen ? "Close memo" : "Open memo";
+        add(memoTitle, "text", () => {
+            // After the menu has closed and given the focus back.
+            if (this.scrivenings) this.containerEl.win.setTimeout(() => this.toggleMemo(nodeId, true), 50);
+            else this.toggleMemo(nodeId, false);
+        });
+        // After this menu has closed.
+        add("Color", "palette", () => void this.containerEl.win.setTimeout(() => this.openColorMenu(x, y), 50));
         add("Rename", "pencil", () => (this.pendingMenuRename = nodeId));
         add("Search & link note", "search", () => this.openNoteSearch());
         add("Create note from node", "file-plus", () => void this.createNoteFromNode());
@@ -1046,6 +1434,41 @@ export class MindMapView extends TextFileView {
         menu.showAtPosition({ x, y }, this.containerEl.doc);
     }
 
+    /** Colors for all selected nodes. */
+    private openColorMenu(x: number, y: number): void {
+        const current = findNodeById(this.root, this.selectedNodeId)?.color;
+        // System menus cannot show the colors.
+        const menu = new Menu().setUseNativeMenu(false);
+        for (const color of [undefined, ...NODE_COLORS]) {
+            const name = color ?? "default";
+            const title = createFragment();
+            title.createSpan({ cls: "mindmap-color-dot", attr: { "data-color": name } });
+            title.appendText(name.charAt(0).toUpperCase() + name.slice(1));
+            menu.addItem((item) =>
+                item
+                    .setTitle(title)
+                    .setChecked(color === current)
+                    .onClick(() => this.setColor(color))
+            );
+        }
+        menu.onHide(() => window.requestAnimationFrame(() => this.focusIfActive()));
+        menu.showAtPosition({ x, y }, this.containerEl.doc);
+    }
+
+    private setColor(color: string | undefined): void {
+        this.mutate(() => {
+            let changed = false;
+            for (const id of this.selectedNodeIds) {
+                const node = findNodeById(this.root, id);
+                if (!node || node.color === color) continue;
+                if (color) node.color = color;
+                else delete node.color;
+                changed = true;
+            }
+            return changed;
+        });
+    }
+
     // ---------------------------------------------------------------- pointer
 
     private nodeIdFromEvent(e: Event): string | null {
@@ -1059,7 +1482,7 @@ export class MindMapView extends TextFileView {
             container.classList.toggle("is-cursor-grabbing", cursor === "grabbing");
         };
         this.registerDomEvent(container, "keydown", (e) => {
-            if (e.key === " " && !this.edit) setCursor("grab");
+            if (e.key === " " && !this.edit && !this.isTextField(targetElement(e))) setCursor("grab");
         });
         this.registerDomEvent(container, "keyup", (e) => {
             if (e.key === " ") setCursor(null);
@@ -1075,7 +1498,13 @@ export class MindMapView extends TextFileView {
 
             const nodeId = this.nodeIdFromEvent(e);
             if (nodeId && e.button === 0) {
-                if (target.closest(".mindmap-node-toggle-hit")) {
+                if (target.closest(".mindmap-memo-hit")) {
+                    e.preventDefault();
+                    const node = findNodeById(this.root, nodeId);
+                    const isBlank = !node?.note && !parseWikiLink(node?.text ?? "");
+                    // Later, because the browser moves the focus after this event.
+                    this.containerEl.win.setTimeout(() => this.toggleMemo(nodeId, isBlank), 0);
+                } else if (target.closest(".mindmap-node-toggle-hit")) {
                     e.preventDefault();
                     this.toggleCollapse([nodeId]);
                 } else {
@@ -1098,7 +1527,7 @@ export class MindMapView extends TextFileView {
 
         this.registerDomEvent(container, "contextmenu", (e) => {
             const nodeId = this.nodeIdFromEvent(e);
-            if (!nodeId) return;
+            if (!nodeId || this.isTextField(targetElement(e))) return;
             e.preventDefault();
             // Android sends this in addition to our own long press.
             if (Date.now() - this.lastMenuOpenedAt > 800) this.openNodeMenu(nodeId, e.clientX, e.clientY);
@@ -1106,19 +1535,19 @@ export class MindMapView extends TextFileView {
 
         this.registerDomEvent(container, "dblclick", (e) => {
             const nodeId = this.nodeIdFromEvent(e);
-            if (!nodeId || targetElement(e)?.closest(".mindmap-node-toggle-hit")) return;
-            const link = parseWikiLink(findNodeById(this.root, nodeId)?.text ?? "");
-            if (link && this.app.metadataCache.getFirstLinkpathDest(link.path, this.sourcePath)) {
-                void this.openLinkedNote(nodeId);
-            } else {
-                this.editNode(nodeId);
-            }
+            if (!nodeId || targetElement(e)?.closest(".mindmap-node-toggle-hit, .mindmap-memo-hit, .mindmap-cards, .mindmap-scrivenings")) return;
+            this.openOrEdit(nodeId);
         });
 
         this.registerDomEvent(
             container,
             "wheel",
             (e) => {
+                if (this.scrivenings) return;
+                const body = targetElement(e)?.closest(".mindmap-node-body");
+                const scrolls = [body, body?.querySelector("textarea")].some((el) => el && el.scrollHeight > el.clientHeight + 1);
+                // Long texts scroll; a pinch still zooms the map.
+                if (scrolls && !e.ctrlKey) return;
                 e.preventDefault();
                 // Trackpad pinches arrive as small wheel steps with ctrlKey set.
                 const speed = e.ctrlKey ? 0.01 : 0.001;
@@ -1128,7 +1557,9 @@ export class MindMapView extends TextFileView {
         );
 
         this.registerDomEvent(container, "pointermove", (e) => {
-            if (e.pointerType === "mouse" && e.buttons === 0) this.updateTooltip(this.nodeIdFromEvent(e), e.clientX, e.clientY);
+            if (e.pointerType !== "mouse" || e.buttons !== 0) return;
+            const inCard = targetElement(e)?.closest(".mindmap-cards, .mindmap-scrivenings");
+            this.updateTooltip(inCard ? null : this.nodeIdFromEvent(e), e.clientX, e.clientY);
         });
         this.registerDomEvent(container, "pointerleave", () => this.hideTooltip());
     }
@@ -1151,10 +1582,15 @@ export class MindMapView extends TextFileView {
             handlers.end(e);
         };
         const onUp = (e: PointerEvent) => {
-            if (e.pointerId === start.pointerId) finish(e);
+            if (e.pointerId !== start.pointerId) return;
+            finish(e);
+            // Cards that changed their height during the press were left as they were.
+            this.fitCards();
         };
         const onCancel = (e: PointerEvent) => {
-            if (e.pointerId === start.pointerId) finish(null);
+            if (e.pointerId !== start.pointerId) return;
+            finish(null);
+            this.fitCards();
         };
         win.addEventListener("pointermove", onMove);
         win.addEventListener("pointerup", onUp);
@@ -1188,7 +1624,10 @@ export class MindMapView extends TextFileView {
                 if (distance > LONG_PRESS_MOVE_THRESHOLD) window.clearTimeout(longPress);
                 if (nodeId === "root") return;
                 const threshold = e.pointerType === "mouse" ? DRAG_THRESHOLD : LONG_PRESS_MOVE_THRESHOLD;
-                if (!ghost && distance > threshold) ghost = this.createGhost(nodeId);
+                if (!ghost && distance > threshold) {
+                    ghost = this.createGhost(nodeId);
+                    this.svgContainerEl?.classList.add("is-dragging-node");
+                }
                 if (!ghost) return;
                 const { x, y } = this.clientToMap(move.clientX - offsetX, move.clientY - offsetY);
                 ghost.setAttribute("transform", `translate(${x}, ${y}) scale(0.9)`);
@@ -1197,6 +1636,7 @@ export class MindMapView extends TextFileView {
             },
             end: (up) => {
                 window.clearTimeout(longPress);
+                this.svgContainerEl?.classList.remove("is-dragging-node");
                 const target = this.dropTarget;
                 this.setDropTarget(null);
                 if (ghost) {
@@ -1222,7 +1662,7 @@ export class MindMapView extends TextFileView {
         const node = findNodeById(this.root, nodeId);
         if (!node || !this.g) return null;
         const ghost = this.g.createSvg("g", { cls: "mindmap-ghost-node" });
-        this.drawNodeBox(ghost, node);
+        this.painter.drawNodeBox(ghost, node, this.painter.sizeOf(node));
         return ghost;
     }
 
@@ -1238,16 +1678,16 @@ export class MindMapView extends TextFileView {
 
     /** What dropping at a point (relative to the node) would do, or null when it is out of reach. */
     private dropZone(node: MindMapNode, x: number, y: number): { mode: DropMode; rootSide: Side | null } | null {
-        const width = this.getNodeWidth(node.text);
+        const { width, height } = this.sizeOf(node);
         const zone = (mode: DropMode, rootSide: Side | null = null) => ({ mode, rootSide });
         const insideX = x >= 0 && x <= width;
-        const insideY = y >= 0 && y <= NODE_HEIGHT;
+        const insideY = y >= 0 && y <= height;
         const isRoot = node === this.root;
 
         if (!isRoot && insideX && !insideY) {
             // Gap between stacked siblings
             if (y >= -SIBLING_DROP_GAP && y < 0) return zone("above");
-            if (y <= NODE_HEIGHT + SIBLING_DROP_GAP && y > 0) return zone("below");
+            if (y <= height + SIBLING_DROP_GAP && y > 0) return zone("below");
             return null;
         }
         if (!insideY) return null;
@@ -1262,8 +1702,8 @@ export class MindMapView extends TextFileView {
         const growsLeft = this.isRadial && this.sideOf(node.id) === "left";
         if (!insideX) return (growsLeft ? beforeLeft : afterRight) ? zone("child") : null;
         if (isRoot) return zone(x > width * 0.6 ? "child" : "replace");
-        if (y < NODE_HEIGHT * 0.3) return zone("above");
-        if (y > NODE_HEIGHT * 0.7) return zone("below");
+        if (y < height * 0.3) return zone("above");
+        if (y > height * 0.7) return zone("below");
         return zone((growsLeft ? x < width * 0.28 : x > width * 0.72) ? "child" : "replace");
     }
 
@@ -1278,7 +1718,8 @@ export class MindMapView extends TextFileView {
             const y = point.y - (node.y ?? 0);
             const zone = this.dropZone(node, x, y);
             if (zone) {
-                const distance = Math.hypot(x - this.getNodeWidth(node.text) / 2, y - NODE_HEIGHT / 2);
+                const size = this.sizeOf(node);
+                const distance = Math.hypot(x - size.width / 2, y - size.height / 2);
                 candidates.push({ target: { node, ...zone }, distance });
             }
             if (!node.collapsed) node.children.forEach(visit);
@@ -1300,7 +1741,7 @@ export class MindMapView extends TextFileView {
 
         const elements = target ? this.nodeElements.get(target.node.id) : null;
         if (!target || !elements || !this.g) return;
-        const width = this.getNodeWidth(target.node.text);
+        const { width, height } = this.sizeOf(target.node);
         // Drawn last, so the dragged preview never covers it.
         const transform = `translate(${target.node.x ?? 0}, ${target.node.y ?? 0})`;
         // A list, because Obsidian rejects several SVG classes in one string.
@@ -1315,10 +1756,10 @@ export class MindMapView extends TextFileView {
             const dx = radius * Math.cos(Math.PI / 12);
             const dy = radius * Math.sin(Math.PI / 12);
             const x = growsLeft ? 20 - dx : width - 20 + dx;
-            const d = `M ${x},${20 - dy} A ${radius},${radius} 0 0 ${growsLeft ? 0 : 1} ${x},${20 + dy}`;
+            const d = `M ${x},${height / 2 - dy} A ${radius},${radius} 0 0 ${growsLeft ? 0 : 1} ${x},${height / 2 + dy}`;
             this.dropIndicatorEl = this.g.createSvg("path", { cls, attr: { d, fill: "none", transform } });
         } else {
-            const y = target.mode === "above" ? -DROP_LINE_GAP : NODE_HEIGHT + DROP_LINE_GAP;
+            const y = target.mode === "above" ? -DROP_LINE_GAP : height + DROP_LINE_GAP;
             this.dropIndicatorEl = this.g.createSvg("line", {
                 cls,
                 attr: { x1: width / 2 - 40, x2: width / 2 + 40, y1: y, y2: y, transform },
@@ -1330,6 +1771,7 @@ export class MindMapView extends TextFileView {
     private registerExternalDrop(container: HTMLElement): void {
         const none: ReadonlySet<string> = new Set();
         this.registerDomEvent(container, "dragover", (e) => {
+            if (this.scrivenings || this.isTextField(targetElement(e))) return;
             e.preventDefault();
             if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
             this.setDropTarget(this.findDropTarget(e.clientX, e.clientY, none));
@@ -1339,6 +1781,7 @@ export class MindMapView extends TextFileView {
             if (!next || !container.contains(next)) this.setDropTarget(null);
         });
         this.registerDomEvent(container, "drop", (e) => {
+            if (this.scrivenings || this.isTextField(targetElement(e))) return;
             e.preventDefault();
             const target = this.findDropTarget(e.clientX, e.clientY, none);
             this.setDropTarget(null);
@@ -1374,6 +1817,7 @@ export class MindMapView extends TextFileView {
 
     private updateTransform(): void {
         this.g?.setAttribute("transform", `translate(${this.panX}, ${this.panY}) scale(${this.zoom})`);
+        this.cardLayerEl?.setCssStyles({ transform: `translate(${this.panX}px, ${this.panY}px) scale(${this.zoom})` });
         this.positionEditor();
     }
 
@@ -1387,13 +1831,35 @@ export class MindMapView extends TextFileView {
         this.updateTransform();
     }
 
+    /** Places a map that was just opened: without empty space where it has no nodes. */
+    private frameMap(): void {
+        const { clientWidth: paneWidth = 0, clientHeight: paneHeight = 0 } = this.svgContainerEl ?? {};
+        this.needsFraming = paneWidth === 0 || paneHeight === 0;
+        if (this.needsFraming || this.isUnreadable) return;
+
+        const sizeOf = (node: MindMapNode) => this.sizeOf(node);
+        const root = nodeBounds(this.root, sizeOf);
+        const map = mapBounds(this.root, sizeOf);
+        const middle = (start: number, end: number) => (start + end) / 2;
+        const fits = (size: number, pane: number) => size <= pane - 2 * VIEW_PADDING;
+
+        const horizontal = fits(map.right - map.left, paneWidth) ? map : root;
+        const vertical = fits(map.bottom - map.top, paneHeight) ? map : root;
+        const margin = Math.max(VIEW_PADDING, Math.min(OPENING_MARGIN, paneWidth * 0.08));
+        this.panX =
+            map.left < root.left ? paneWidth / 2 - middle(horizontal.left, horizontal.right) : margin - root.left;
+        this.panY = paneHeight / 2 - middle(vertical.top, vertical.bottom);
+        this.updateTransform();
+    }
+
     /** Pan just enough so the node fits in the visible map pane. */
     private ensureNodeInView(nodeId: string): void {
+        this.scrivenings?.scrollTo(nodeId, "nearest");
         const elements = this.nodeElements.get(nodeId);
         const pane = this.svgContainerEl?.getBoundingClientRect();
         if (!elements || !pane || pane.width === 0 || pane.height === 0) return;
         const node = elements.group.getBoundingClientRect();
-        const padding = 24;
+        const padding = VIEW_PADDING;
 
         const shift = (start: number, end: number, size: number): number => {
             if (end - start > size - 2 * padding || start < padding) return padding - start;
@@ -1418,117 +1884,70 @@ export class MindMapView extends TextFileView {
         g.replaceChildren();
         this.nodeElements.clear();
         this.syncViewportClip();
-        if (this.isUnreadable) return;
-
-        this.branchSides = layoutTree(this.root, this.isRadial, (text) => this.getNodeWidth(text));
-        this.drawConnections(g, this.root);
+        if (this.isUnreadable) {
+            this.closeTexts();
+            return;
+        }
+        if (!this.scrivenings) this.syncCards();
+        const sizes = new Map<MindMapNode, NodeSize>();
+        this.branchSides = layoutTree(this.root, this.isRadial, (node) => {
+            let size = sizes.get(node);
+            if (!size) sizes.set(node, (size = this.sizeOf(node)));
+            return size;
+        });
+        if (this.scrivenings) {
+            this.scrivenings.update(this.root, this.isRadial);
+            this.scrivenings.showSelection(this.selectedNodeIds);
+            return;
+        }
+        this.painter.drawConnections(g, this.root, this.branchSides, (node) => this.sizeOf(node));
         this.drawNodes(g, this.root);
+        this.placeCards();
         this.updateTransform();
     }
 
-    private drawConnections(g: SVGGElement, node: MindMapNode): void {
-        if (node.collapsed) return;
-        const left = node.x ?? 0;
-        const right = left + this.getNodeWidth(node.text);
-        const y1 = (node.y ?? 0) + NODE_HEIGHT / 2;
-        for (const child of node.children) {
-            const toLeft = this.sideOf(child.id) === "left";
-            const x1 = toLeft ? left : right;
-            const x2 = (child.x ?? 0) + (toLeft ? this.getNodeWidth(child.text) : 0);
-            const y2 = (child.y ?? 0) + NODE_HEIGHT / 2;
-            const middle = (x1 + x2) / 2;
-            const d = `M ${x1} ${y1} C ${middle} ${y1}, ${middle} ${y2}, ${x2} ${y2}`;
-            g.createSvg("path", { cls: "mindmap-connection", attr: { d } });
-            this.drawConnections(g, child);
-        }
-    }
-
     private drawNodes(g: SVGGElement, node: MindMapNode): void {
-        const group = g.createSvg("g", {
-            attr: { transform: `translate(${node.x ?? 0}, ${node.y ?? 0})`, "data-node-id": node.id },
-        });
+        const group = this.painter.createNodeGroup(g, node);
+        const size = this.sizeOf(node);
         if (node.children.length > 0) {
-            const growsLeft = this.sideOf(node.id) === "left";
-            const cx = growsLeft ? -10 : this.getNodeWidth(node.text) + 10;
-            group.createSvg("circle", { cls: "mindmap-node-toggle", attr: { cx, cy: 20, r: 8 } });
-            const symbol = group.createSvg("text", {
-                cls: "mindmap-node-toggle-symbol",
-                attr: { x: cx, y: 23.5, "text-anchor": "middle" },
-            });
-            symbol.textContent = node.collapsed ? "+" : "-";
+            const { cx, cy } = this.painter.drawToggle(group, node, size, this.sideOf(node.id));
             // Invisible but larger, for easier clicking
             group.createSvg("circle", {
                 cls: "mindmap-node-toggle-hit",
-                attr: { cx, cy: 20, r: 15, fill: "white", "fill-opacity": 0 },
+                attr: { cx, cy, r: 15, fill: "white", "fill-opacity": 0 },
             });
         }
-        const rect = this.drawNodeBox(group, node);
+        const rect = this.painter.drawNodeBox(group, node, size);
+        this.drawMemoButton(group, node, size.width);
         rect.classList.toggle("is-selected", this.selectedNodeIds.has(node.id));
         this.nodeElements.set(node.id, { group, rect });
 
         if (!node.collapsed) for (const child of node.children) this.drawNodes(g, child);
     }
 
-    private drawNodeBox(group: SVGGElement, node: MindMapNode): SVGRectElement {
-        const width = this.getNodeWidth(node.text);
-        const radius = this.settings.nodeStyle === "rect" ? 4 : 20;
-        const rect = group.createSvg("rect", {
-            cls: "mindmap-node-rect",
-            attr: { rx: radius, ry: radius, width, height: NODE_HEIGHT },
+    /** Small button on the upper edge. Always visible on nodes with a text, otherwise only on hover. */
+    private drawMemoButton(group: SVGGElement, node: MindMapNode, width: number): void {
+        const cls = ["mindmap-memo-button"];
+        if (node.note || node.expanded || parseWikiLink(node.text)) cls.push("is-shown");
+        const button = group.createSvg("g", { cls, attr: { transform: `translate(${width - 22}, 0)` } });
+        button.createSvg("circle", { cls: "mindmap-memo-circle", attr: { r: 9 } });
+        const offset = -MEMO_ICON_SIZE / 2;
+        const transform = `translate(${offset}, ${offset}) scale(${MEMO_ICON_SIZE / 24})`;
+        button.createSvg("path", {
+            cls: "mindmap-memo-icon",
+            attr: { d: node.expanded ? MEMO_CLOSE_PATH : MEMO_OPEN_PATH, transform },
         });
-        // Linked notes show an icon and their plain name instead of [[brackets]].
-        const iconSpace = parseWikiLink(node.text) ? LINK_ICON_SIZE + LINK_ICON_GAP : 0;
-        const label = group.createSvg("text", {
-            cls: "mindmap-node-text",
-            attr: { x: (width + iconSpace) / 2, y: 25, "text-anchor": "middle" },
+        button.createSvg("circle", {
+            cls: "mindmap-memo-hit",
+            attr: { r: 14, fill: "white", "fill-opacity": 0, "aria-label": node.expanded ? "Close memo" : "Open memo" },
         });
-        if (iconSpace > 0) {
-            const x = (width - this.getTextWidth(node.text) - iconSpace) / 2;
-            const y = (NODE_HEIGHT - LINK_ICON_SIZE) / 2;
-            group.createSvg("path", {
-                cls: "mindmap-node-link-icon",
-                attr: { d: LINK_ICON_PATH, transform: `translate(${x}, ${y}) scale(${LINK_ICON_SIZE / 24})` },
-            });
-        }
-        label.textContent = this.visibleText(node.text);
-        return rect;
     }
 
-    private isTruncated(text: string): boolean {
-        return text.length > this.settings.maxNodeLength && Array.from(text).length > this.settings.maxNodeLength;
-    }
-
-    private visibleText(nodeText: string): string {
-        const text = linkDisplayText(nodeText);
-        if (!this.isTruncated(text)) return text;
-        return `${Array.from(text).slice(0, this.settings.maxNodeLength).join("")}...`;
-    }
-
-    /** Width that fits the text as it is really drawn, whatever the script or font. */
-    private getNodeWidth(text: string): number {
-        const iconSpace = parseWikiLink(text) ? LINK_ICON_SIZE + LINK_ICON_GAP : 0;
-        return Math.max(MIN_NODE_WIDTH, this.getTextWidth(text) + iconSpace + NODE_PADDING);
-    }
-
-    private getTextWidth(text: string): number {
-        const visible = this.visibleText(text);
-        let width = this.textWidths.get(visible);
-        if (width === undefined) {
-            this.measureContext ??= this.createMeasureContext();
-            width = Math.ceil(this.measureContext?.measureText(visible).width ?? visible.length * 10);
-            this.textWidths.set(visible, width);
-        }
-        return width;
-    }
-
-    private createMeasureContext(): CanvasRenderingContext2D | null {
-        const context = createEl("canvas").getContext("2d");
-        if (!context || !this.g) return context;
-        const sample = this.g.createSvg("text", { cls: "mindmap-node-text" });
-        const style = this.containerEl.win.getComputedStyle(sample);
-        context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-        sample.remove();
-        return context;
+    private sizeOf(node: MindMapNode): NodeSize {
+        const size = this.painter.sizeOf(node);
+        const card = this.cards.get(node.id);
+        if (!card) return size;
+        return { width: Math.max(size.width, this.settings.memoWidth), height: NODE_HEIGHT + card.el.offsetHeight };
     }
 
     // ---------------------------------------------------------------- tooltip
@@ -1536,7 +1955,7 @@ export class MindMapView extends TextFileView {
     private updateTooltip(nodeId: string | null, clientX: number, clientY: number): void {
         const node = nodeId && this.settings.showHoverPreview ? findNodeById(this.root, nodeId) : null;
         const text = node ? linkDisplayText(node.text) : "";
-        if (!text || !this.isTruncated(text)) {
+        if (!text || !this.painter.isTruncated(text)) {
             this.hideTooltip();
             return;
         }

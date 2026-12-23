@@ -3,14 +3,17 @@ import { DEFAULT_SETTINGS, VIEW_TYPE_MIND_MAP, type MindMapNode, type MindMapSet
 import { createEmptyMindMap, parseMindMapFile, serializeMindMap } from "./format";
 import { renamedLinkPath, rewriteWikiLinks, sanitizeFileName } from "./links";
 import { markdownToMindMap } from "./markdown";
+import { registerMapEmbeds, type MapEmbed } from "./map-embed";
 import { importOpml, pickOpmlFile } from "./opml-files";
 import { MindMapSettingTab } from "./settings-tab";
-import { walkTree } from "./tree";
+import { updateTexts } from "./tree";
 import { collectFiles, createUniqueFile, errorMessage } from "./vault-files";
 import { MindMapView } from "./view";
 
 export default class MindMapPlugin extends Plugin {
     settings: MindMapSettings;
+    /** Previews that are currently shown in canvases and notes. */
+    readonly embeds = new Set<MapEmbed>();
     /** Renames are handled one after another so two of them never write the same map at once. */
     private renameQueue: Promise<void> = Promise.resolve();
 
@@ -19,6 +22,7 @@ export default class MindMapPlugin extends Plugin {
 
         this.registerView(VIEW_TYPE_MIND_MAP, (leaf) => new MindMapView(leaf, this));
         this.registerExtensions(["mindmap"], VIEW_TYPE_MIND_MAP);
+        registerMapEmbeds(this);
 
         this.addRibbonIcon("network", "Create new mind map", () => {
             void this.createMindMap("Untitled", createEmptyMindMap().root);
@@ -48,6 +52,20 @@ export default class MindMapPlugin extends Plugin {
             },
         });
 
+        const addViewCommand = (id: string, name: string, run: (view: MindMapView) => void) =>
+            this.addCommand({
+                id,
+                name,
+                checkCallback: (checking) => {
+                    const view = this.app.workspace.getActiveViewOfType(MindMapView);
+                    if (!view) return false;
+                    if (!checking) run(view);
+                    return true;
+                },
+            });
+        addViewCommand("toggle-scrivenings", "Toggle scrivenings view", (view) => view.toggleScrivenings());
+        addViewCommand("toggle-all-memos", "Show or hide all memos", (view) => view.toggleAllMemos());
+
         this.registerEvent(
             this.app.vault.on("rename", (file, oldPath) => {
                 if (!(file instanceof TFile)) return;
@@ -76,9 +94,10 @@ export default class MindMapPlugin extends Plugin {
             .filter((view): view is MindMapView => view instanceof MindMapView);
     }
 
-    /** Applies changed settings to every open mind map. */
+    /** Applies changed settings to every open mind map and preview. */
     refreshViews(): void {
         for (const view of this.openViews()) view.applySettings();
+        for (const embed of this.embeds) embed.refresh();
     }
 
     /** Creates a new `.mindmap` file (never overwrites one) and opens it. */
@@ -126,14 +145,7 @@ export default class MindMapPlugin extends Plugin {
             const updateContent = (content: string): string => {
                 const data = parseMindMapFile(content);
                 if (!data) return content;
-                let changed = false;
-                walkTree(data.root, (node) => {
-                    const text = updateText(node.text);
-                    if (text === node.text) return;
-                    node.text = text;
-                    changed = true;
-                });
-                return changed ? serializeMindMap(data) : content;
+                return updateTexts(data.root, updateText) ? serializeMindMap(data) : content;
             };
             const current = await vault.cachedRead(map);
             if (updateContent(current) !== current) await vault.process(map, updateContent);

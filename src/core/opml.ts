@@ -57,7 +57,8 @@ export async function mindMapToOpml(
         const indent = "  ".repeat(level);
         const link = parseWikiLink(node.text);
         const content = link ? await readLinkedNote(link.path) : null;
-        const note = content ? escapeXml(noteToPlainText(content), true) : "";
+        const body = [content, node.note].filter(Boolean).join("\n\n");
+        const note = body ? escapeXml(noteToPlainText(body), true) : "";
         const open = `${indent}<outline text="${escapeXml(node.text)}"${note ? ` _note="${note}" note="${note}"` : ""}`;
         if (node.children.length === 0) return `${open}/>\n`;
         let xml = `${open}>\n`;

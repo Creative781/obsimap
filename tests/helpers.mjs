@@ -8,7 +8,7 @@ Object.assign(globalThis, {
     document: window.document,
     DOMParser: window.DOMParser,
     KeyboardEvent: window.KeyboardEvent,
-    ResizeObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
 });
 
 // Element helpers that Obsidian adds to the DOM.
@@ -25,9 +25,14 @@ globalThis.createEl = (tag, options) => {
     if (tag === "canvas") return { getContext: () => null };
     return apply(document.createElement(tag), options);
 };
+globalThis.createDiv = (options) => createEl("div", options);
+globalThis.createSpan = (options) => createEl("span", options);
+globalThis.createFragment = () => document.createDocumentFragment();
 Object.assign(window.Node.prototype, {
     createEl(tag, options) { return this.appendChild(apply(document.createElement(tag), options)); },
     createDiv(options) { return this.createEl("div", options); },
+    createSpan(options) { return this.createEl("span", options); },
+    appendText(text) { this.appendChild(document.createTextNode(text)); },
     createSvg(tag, options) { 
         // Like Obsidian: several classes must be a list, a string with spaces throws.
         const el = document.createElementNS(SVG, tag);
@@ -40,6 +45,8 @@ Object.assign(window.Node.prototype, {
 Object.defineProperty(window.Node.prototype, "win", { get: () => window });
 Object.defineProperty(window.Node.prototype, "doc", { get: () => window.document });
 window.HTMLElement.prototype.setCssStyles = function (styles) { Object.assign(this.style, styles); };
+window.HTMLElement.prototype.setCssProps = function (props) { for (const [k, v] of Object.entries(props)) this.style.setProperty(k, v); };
+window.HTMLElement.prototype.scrollIntoView = () => {};
 window.HTMLElement.prototype.onWindowMigrated = () => () => {};
 
 export const node = (id, text, ...children) => ({ id, text, children });
@@ -50,7 +57,7 @@ export const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 export async function createApp(PluginClass, settings = null) {
     const files = new Map();
-    const handlers = { rename: [] };
+    const handlers = { rename: [], modify: [] };
     const app = { views: [], activeFile: null, opened: [] };
 
     app.vault = {
@@ -58,7 +65,10 @@ export async function createApp(PluginClass, settings = null) {
         on: (name, callback) => handlers[name]?.push(callback),
         read: async (file) => files.get(file.path).content,
         cachedRead: async (file) => files.get(file.path).content,
-        modify: async (file, content) => { files.get(file.path).content = content; },
+        modify: async (file, content) => {
+            files.get(file.path).content = content;
+            for (const callback of handlers.modify) callback(file);
+        },
         process: async (file, update) => { files.get(file.path).content = update(files.get(file.path).content); },
         create: async (path, content) => {
             if (files.has(path)) throw new Error("File already exists.");
@@ -83,7 +93,17 @@ export async function createApp(PluginClass, settings = null) {
             for (const callback of handlers.rename) callback(file, oldPath);
         },
     };
+    const embeds = {};
+    app.embedRegistry = {
+        embeds,
+        registerExtension: (extension, create) => { embeds[extension] = create; },
+        unregisterExtension: (extension) => { delete embeds[extension]; },
+        isExtensionRegistered: (extension) => extension in embeds,
+    };
     app.metadataCache = {
+        on: (name, callback) => { (handlers[name] ??= []).push(callback); },
+        trigger: (name, ...args) => { for (const callback of handlers[name] ?? []) callback(...args); },
+        getFileCache: () => ({}),
         getFirstLinkpathDest(link) {
             const wanted = link.toLowerCase();
             for (const { file } of files.values()) {

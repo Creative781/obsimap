@@ -5,6 +5,24 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-23
+
+### Added
+
+- **Memos** — open a node as a card with the button on its edge or `Ctrl/Cmd + E` and write as much as you like, with line breaks, headings, and other Markdown. Nodes that link to a note show the content of that note.
+- `Ctrl/Cmd + Shift + E` shows or hides all memos and linked notes. The size of the cards can be set in the settings.
+- **Scrivenings view** — shows the whole map as one document: small nodes in a single column, indented and connected by level, with their texts below them. A radial map becomes two texts side by side. Nodes can be added, moved, and edited as in the map.
+- **Full note** creates one continuous text: nodes become headings of their level, followed by their notes and memos. The outline is still available as Markdown export.
+- Import and export each have a single button in the menu.
+- The menu in the map can be dragged to another place.
+- **Previews** — mind maps are shown in canvas cards and in notes with `![[Name.mindmap]]`. They are view-only, follow changes to the map, and open it with a click. Canvases that were open during the update show the maps after they are closed and opened again.
+- **Colors** — choose a color for the selected nodes in the context menu.
+- Memos are included in full notes and OPML exports, and become the content of the note when a note is created from a node.
+
+### Changed
+
+- A map opens without empty space on the side where it has no nodes.
+
 ## [1.2.0] - 2026-12-22
 
 ### Added

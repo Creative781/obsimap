@@ -23,6 +23,8 @@ const NODE_HOTKEYS: Array<[string, HotkeyName]> = [
     ["Add sibling node", "addSibling"],
     ["Delete node", "delete"],
     ["Rename node", "rename"],
+    ["Open/close memo", "toggleMemo"],
+    ["Show/hide all memos", "toggleAllMemos"],
     ["Search & link note", "searchNote"],
     ["Create note from node", "createNote"],
     ["Open linked note", "openNote"],
@@ -154,6 +156,28 @@ export class MindMapSettingTab extends PluginSettingTab {
                             );
                         }
                     ),
+                    item("Memo width", "Width of opened memos in the map.", (setting) => {
+                        setting.addSlider((slider) =>
+                            slider
+                                .setLimits(300, 800, 20)
+                                .setValue(this.settings.memoWidth)
+                                .onChange((value) => {
+                                    this.settings.memoWidth = value;
+                                    this.save();
+                                })
+                        );
+                    }),
+                    item("Memo height", "Longer memos scroll inside their card.", (setting) => {
+                        setting.addSlider((slider) =>
+                            slider
+                                .setLimits(200, 900, 20)
+                                .setValue(this.settings.memoMaxHeight)
+                                .onChange((value) => {
+                                    this.settings.memoMaxHeight = value;
+                                    this.save();
+                                })
+                        );
+                    }),
                     toggle(
                         "Show hover preview",
                         "Show the full node text when hovering over truncated nodes.",

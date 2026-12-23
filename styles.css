@@ -70,6 +70,9 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     transition: max-width 0.4s cubic-bezier(0.4, 0, 0.2, 1), padding 0.4s cubic-bezier(0.4, 0, 0.2, 1);
     overflow: hidden;
     max-width: 500px;
+    /* Can be dragged to another place */
+    cursor: grab;
+    touch-action: none;
 }
 
 .mindmap-controls-floating.is-collapsed {
@@ -413,6 +416,75 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     fill: #ffffff;
 }
 
+/* Colored nodes: tinted, and filled with the color while selected */
+[data-color="red"] {
+    --mindmap-color: var(--color-red);
+}
+
+[data-color="orange"] {
+    --mindmap-color: var(--color-orange);
+}
+
+[data-color="yellow"] {
+    --mindmap-color: var(--color-yellow);
+}
+
+[data-color="green"] {
+    --mindmap-color: var(--color-green);
+}
+
+[data-color="cyan"] {
+    --mindmap-color: var(--color-cyan);
+}
+
+[data-color="blue"] {
+    --mindmap-color: var(--color-blue);
+}
+
+[data-color="purple"] {
+    --mindmap-color: var(--color-purple);
+}
+
+[data-color="pink"] {
+    --mindmap-color: var(--color-pink);
+}
+
+.mindmap-drawing .mindmap-svg [data-color] > .mindmap-node-rect:not(.drag-target, .replace-target) {
+    fill: color-mix(in srgb, var(--mindmap-color) 24%, var(--background-primary));
+    stroke: var(--mindmap-color);
+}
+
+.mindmap-drawing .mindmap-svg [data-color] > .mindmap-node-text {
+    fill: var(--text-normal);
+}
+
+.mindmap-drawing .mindmap-svg [data-color] > .mindmap-node-link-icon {
+    stroke: var(--mindmap-color);
+}
+
+.mindmap-drawing .mindmap-svg [data-color] > .mindmap-node-rect.is-selected:not(.drag-target, .replace-target) {
+    fill: var(--mindmap-color);
+}
+
+.mindmap-drawing .mindmap-svg [data-color] > .is-selected ~ .mindmap-node-text {
+    fill: #111111;
+}
+
+.mindmap-drawing .mindmap-svg [data-color] > .is-selected ~ .mindmap-node-link-icon {
+    stroke: #111111;
+}
+
+.mindmap-color-dot {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    margin-right: 8px;
+    border: 1px solid var(--mindmap-color, var(--text-muted));
+    border-radius: 50%;
+    background-color: var(--mindmap-color, transparent);
+    vertical-align: -1px;
+}
+
 /* Base Interactions */
 .mindmap-node-rect:hover {
     stroke-width: 4;
@@ -457,4 +529,547 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
 
 .mindmap-svg-container.is-unreadable .mindmap-unreadable {
     display: block;
+}
+
+/* Button that opens the memo of a node */
+.mindmap-memo-button {
+    opacity: 0;
+    transition: opacity 0.1s ease-in-out;
+}
+
+.mindmap-memo-button.is-shown,
+.is-mobile .is-selected ~ .mindmap-memo-button,
+[data-node-id]:hover > .mindmap-memo-button {
+    opacity: 1;
+}
+
+/* The title field covers the lower half of the button */
+.is-editing > .mindmap-memo-button {
+    display: none;
+}
+
+.mindmap-memo-circle {
+    fill: var(--background-primary);
+    stroke: var(--interactive-accent);
+    stroke-width: 1.25;
+}
+
+.mindmap-memo-icon {
+    fill: none;
+    stroke: var(--interactive-accent);
+    stroke-width: 3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: none;
+}
+
+.mindmap-memo-button:hover > .mindmap-memo-icon {
+    stroke: var(--text-normal);
+}
+
+.mindmap-memo-hit {
+    cursor: pointer;
+}
+
+/* Texts of opened nodes, placed over the drawing */
+.mindmap-cards {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 0;
+    height: 0;
+    transform-origin: 0 0;
+    z-index: 1;
+}
+
+.is-dragging-node .mindmap-cards {
+    opacity: 0.4;
+    pointer-events: none;
+}
+
+.mindmap-cards .mindmap-node-body {
+    position: absolute;
+    box-sizing: border-box;
+    max-height: var(--mindmap-memo-height, 420px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+    padding: 12px 18px 14px;
+    /* The frame of the node below stays visible around the text */
+    border: 2px solid transparent;
+    border-top: none;
+    border-radius: 0 0 20px 20px;
+    background-color: var(--background-primary);
+    background-clip: padding-box;
+}
+
+.mindmap-text-block {
+    position: relative;
+}
+
+.mindmap-text-block.is-linked + .mindmap-text-block {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--divider-color);
+}
+
+.mindmap-text-content {
+    min-height: 1.6em;
+    font-size: 14px;
+    line-height: 1.6;
+    color: var(--text-normal);
+    user-select: text;
+    -webkit-user-select: text;
+    overflow-wrap: anywhere;
+}
+
+.is-memo > .mindmap-text-content {
+    cursor: text;
+}
+
+.mindmap-text-content > :first-child {
+    margin-top: 0;
+}
+
+.mindmap-text-content > :last-child {
+    margin-bottom: 0;
+}
+
+/* Headings inside a text stay smaller than the title of the node */
+.mind-map-view .mindmap-text-content h1 {
+    font-size: 1.2em;
+}
+
+.mind-map-view .mindmap-text-content h2 {
+    font-size: 1.1em;
+}
+
+.mind-map-view .mindmap-text-content :is(h3, h4, h5, h6) {
+    font-size: 1em;
+}
+
+.mindmap-text-content.is-empty {
+    color: var(--text-faint);
+}
+
+.mind-map-view .is-hidden {
+    display: none;
+}
+
+.mindmap-text-open {
+    position: absolute;
+    top: -4px;
+    right: -8px;
+    opacity: 0;
+}
+
+.mindmap-text-block:hover > .mindmap-text-open,
+.is-mobile .mindmap-text-open {
+    opacity: 1;
+}
+
+.mind-map-view textarea.mindmap-text-input,
+.mind-map-view textarea.mindmap-section-input {
+    display: block;
+    width: 100%;
+    min-height: 0;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+    color: var(--text-normal);
+    font-family: var(--font-text);
+    resize: none;
+    outline: none;
+}
+
+.mind-map-view textarea.mindmap-text-input {
+    font-size: 14px;
+    line-height: 1.6;
+    overflow-y: hidden;
+}
+
+.mindmap-cards textarea.mindmap-text-input {
+    min-height: 120px;
+    max-height: calc(var(--mindmap-memo-height, 420px) - 30px);
+    overflow-y: auto;
+}
+
+/* Below 16px, iOS zooms the page when the field gets the focus. */
+.is-mobile .mind-map-view textarea.mindmap-text-input {
+    font-size: 16px;
+}
+
+/* Scrivenings: the map as one document. Nodes stay small so that the text comes first. */
+.mindmap-scrivenings {
+    position: absolute;
+    inset: 0;
+    overflow-y: auto;
+    outline: none;
+    background-color: var(--background-primary);
+    z-index: 10;
+    container-type: inline-size;
+    /* Each level has its own edge, from strong to light. The long lines stay in the background. */
+    --mindmap-edge: var(--interactive-accent);
+    --mindmap-edge-width: 2px;
+    --mindmap-guide: color-mix(in srgb, var(--text-muted) 28%, transparent);
+}
+
+.is-scrivenings .is-map-only {
+    display: none;
+}
+
+.mindmap-control-btn.is-active {
+    color: var(--interactive-accent);
+}
+
+.mindmap-page {
+    box-sizing: border-box;
+    max-width: 820px;
+    margin: 0 auto;
+    padding: 84px 32px 40vh;
+}
+
+/* Radial maps: one text for each side, next to each other when there is enough room */
+@container (min-width: 860px) {
+    .mindmap-page.is-split {
+        max-width: 1440px;
+    }
+
+    /* The central topic stands above both texts and is connected to each of them */
+    .is-split > .mindmap-section > .mindmap-section-head {
+        justify-content: center;
+    }
+
+    /* Takes no room, so that the topic is exactly in the middle */
+    .is-split > .mindmap-section > .mindmap-section-head > .mindmap-section-write {
+        margin-right: -28px;
+    }
+
+    .is-split > .mindmap-columns {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 96px;
+        margin-top: 44px;
+    }
+
+    .is-split > .mindmap-columns > .mindmap-branch {
+        display: block;
+    }
+}
+
+.mindmap-branch {
+    display: none;
+    position: absolute;
+    top: -46px;
+    height: 46px;
+    overflow: visible;
+    pointer-events: none;
+}
+
+.mindmap-branch.is-left {
+    left: 1px;
+    width: calc(50% - 1px);
+}
+
+.mindmap-branch.is-right {
+    left: 50%;
+    width: 49px;
+}
+
+.mindmap-branch path {
+    fill: none;
+    stroke: var(--mindmap-edge);
+    stroke-width: 2px;
+}
+
+.mindmap-section {
+    position: relative;
+}
+
+.mindmap-section-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 40px;
+}
+
+.mindmap-section-title {
+    padding: 3px 13px;
+    border: var(--mindmap-edge-width) solid var(--mindmap-edge);
+    border-radius: 15px;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--text-normal);
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+    overflow-wrap: anywhere;
+}
+
+[data-level="1"] > .mindmap-section-head > .mindmap-section-title {
+    font-size: 21px;
+    border-radius: 19px;
+}
+
+[data-level="2"] > .mindmap-section-head > .mindmap-section-title {
+    font-size: 17px;
+}
+
+[data-level="4"] > .mindmap-section-head > .mindmap-section-title {
+    font-size: 14px;
+    font-weight: 500;
+}
+
+.mindmap-section-title:hover {
+    border-color: var(--text-muted);
+}
+
+.is-selected > .mindmap-section-title,
+.is-selected > .mindmap-section-title:hover {
+    border-color: var(--interactive-accent);
+    background-color: var(--interactive-accent);
+    color: var(--text-on-accent);
+}
+
+.mindmap-section-head[data-color] > .mindmap-section-title {
+    border-color: var(--mindmap-color);
+    background-color: color-mix(in srgb, var(--mindmap-color) 24%, transparent);
+}
+
+.mindmap-section-head[data-color].is-selected > .mindmap-section-title {
+    background-color: var(--mindmap-color);
+    color: #111111;
+}
+
+/* Linked notes have the same icon as in the map */
+.mindmap-section-link-icon {
+    display: inline-flex;
+    margin-right: 6px;
+    vertical-align: -2px;
+    color: var(--mindmap-color, var(--text-accent));
+    --icon-size: 15px;
+}
+
+.is-selected > .mindmap-section-title > .mindmap-section-link-icon {
+    color: inherit;
+}
+
+.is-drop-target > .mindmap-section-title {
+    border-color: var(--interactive-accent);
+    background-color: var(--background-modifier-hover);
+}
+
+.is-editing > .mindmap-section-title,
+.is-editing > .mindmap-section-write {
+    display: none;
+}
+
+.mind-map-view textarea.mindmap-section-input {
+    padding: 3px 13px;
+    border: 1px solid var(--interactive-accent);
+    border-radius: 15px;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.4;
+    overflow: hidden;
+}
+
+/* Starts a text below a node that has none */
+.mindmap-section-write {
+    display: flex;
+    padding: 4px;
+    color: var(--text-faint);
+    cursor: pointer;
+    opacity: 0;
+    --icon-size: 14px;
+}
+
+.mindmap-section-write:hover {
+    color: var(--text-normal);
+}
+
+.mindmap-section-head:hover > .mindmap-section-write,
+.is-mobile .is-selected > .mindmap-section-write {
+    opacity: 1;
+}
+
+.mindmap-section-head.is-linked > .mindmap-section-write {
+    display: none;
+}
+
+/* Edges from a node to its children; indentation, color and width show the level */
+.mindmap-section[data-level="3"] {
+    --mindmap-edge: color-mix(in srgb, var(--text-normal) 70%, transparent);
+    --mindmap-edge-width: 1.5px;
+}
+
+.mindmap-section[data-level="4"] {
+    --mindmap-edge: color-mix(in srgb, var(--text-muted) 55%, transparent);
+    --mindmap-edge-width: 1px;
+}
+
+.mindmap-children {
+    margin-left: 14px;
+}
+
+.mindmap-columns {
+    position: relative;
+}
+
+.mindmap-children > .mindmap-section {
+    padding-left: 30px;
+}
+
+.mindmap-edge {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 30px;
+    height: 21px;
+    box-sizing: border-box;
+    border: solid var(--mindmap-edge);
+    border-width: 0 0 var(--mindmap-edge-width) var(--mindmap-edge-width);
+    border-bottom-left-radius: 14px;
+    pointer-events: none;
+}
+
+.mindmap-children > .mindmap-section:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background-color: var(--mindmap-guide);
+}
+
+.mindmap-section > .mindmap-node-body {
+    position: relative;
+    padding: 2px 0 14px 32px;
+}
+
+.mindmap-section > .mindmap-node-body:not(:has(> :not(.is-blank))) {
+    padding: 0;
+}
+
+.has-children > .mindmap-node-body::before {
+    content: "";
+    position: absolute;
+    left: 14px;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background-color: var(--mindmap-guide);
+}
+
+.mind-map-view .mindmap-section .mindmap-text-content,
+.mind-map-view .mindmap-section textarea.mindmap-text-input {
+    font-size: 16px;
+    line-height: 1.75;
+}
+
+.mindmap-section .mindmap-text-block.is-blank {
+    display: none;
+}
+
+/* Moving a node within the text */
+.mindmap-drop-line {
+    position: absolute;
+    left: 30px;
+    right: 0;
+    height: 3px;
+    border-radius: 2px;
+    background-color: var(--interactive-accent);
+    pointer-events: none;
+    z-index: 1;
+}
+
+.mindmap-drop-line.is-above {
+    top: -1px;
+}
+
+.mindmap-drop-line.is-below {
+    bottom: -2px;
+}
+
+.mindmap-drag-label {
+    position: fixed;
+    max-width: 260px;
+    padding: 3px 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    border: 1px solid var(--interactive-accent);
+    border-radius: 15px;
+    background-color: var(--background-secondary);
+    color: var(--text-normal);
+    font-size: 14px;
+    opacity: 0.85;
+    pointer-events: none;
+    z-index: 5;
+}
+
+/* Radial maps: both texts below each other share one line, next to each other each has its own */
+.is-split > .mindmap-columns > .is-left-text > .mindmap-section:last-child::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background-color: var(--mindmap-guide);
+}
+
+@container (min-width: 860px) {
+    .is-split > .mindmap-columns > .mindmap-children {
+        margin-left: 0;
+    }
+
+    .is-split > .mindmap-columns > .is-left-text > .mindmap-section:last-child::after {
+        display: none;
+    }
+}
+
+/* Previews in canvas cards and notes: the whole map, fitted into the available space */
+.mindmap-preview {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-interface);
+    cursor: pointer;
+}
+
+.mindmap-preview .mindmap-svg {
+    width: auto;
+    max-width: 100%;
+    height: auto;
+    max-height: 70vh;
+    pointer-events: none;
+    touch-action: auto;
+}
+
+.mindmap-preview-message {
+    padding: 12px;
+    color: var(--text-muted);
+    font-size: 14px;
+}
+
+.internal-embed.mindmap-embed {
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 8px;
+    overflow: hidden;
+}
+
+.canvas-node-content.mindmap-embed > .mindmap-preview {
+    width: 100%;
+    height: 100%;
+}
+
+.canvas-node-content.mindmap-embed .mindmap-svg {
+    width: 100%;
+    height: 100%;
+    max-height: none;
 }

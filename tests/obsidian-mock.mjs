@@ -14,6 +14,7 @@ export class Component {
         this.domEventCount++;
         this.register(() => el.removeEventListener(type, callback, options));
     }
+    load() {}
     unload() { for (const cleanup of this.cleanups.splice(0)) cleanup(); }
 }
 
@@ -40,12 +41,13 @@ export class FuzzySuggestModal extends Modal {}
 export class Menu {
     items = [];
     addItem(build) {
-        const item = { setTitle: (t) => ((item.title = t), item), setIcon: () => item, onClick: (c) => ((item.click = c), item) };
+        const item = { setTitle: (t) => ((item.title = t), item), setIcon: () => item, setChecked: (v) => ((item.checked = v), item), onClick: (c) => ((item.click = c), item) };
         build(item);
         this.items.push(item);
         return this;
     }
     addSeparator() { return this; }
+    setUseNativeMenu() { return this; }
     onHide(callback) { this.hide = callback; }
     showAtPosition() { Menu.last = this; }
 }
@@ -57,6 +59,8 @@ export class App {}
 export const Platform = { isMobile: false };
 export const setIcon = () => {};
 export const setTooltip = () => {};
+export const MarkdownRenderer = { async render(_app, markdown, el) { el.createEl("p", { text: markdown }); } };
+export const resolveSubpath = () => null;
 export const normalizePath = (path) => path.replace(/\/+/g, "/").replace(/^\/|\/$/g, "") || "/";
 
 export class TFile {

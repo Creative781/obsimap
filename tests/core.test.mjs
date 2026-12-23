@@ -14,7 +14,7 @@ const sample = () => node("root", "R", node("a", "A", node("a1", "a1"), node("a2
 
 test("format: round trip keeps the map and drops positions", () => {
     const root = sample();
-    layoutTree(root, false, () => 120);
+    layoutTree(root, false, () => ({ width: 120, height: 40 }));
     const data = parseMindMapFile(serializeMindMap({ root }));
     assert.equal(show(data.root), show(root));
     assert.ok(!/"[xy]":/.test(mindMapToJson({ root })));
@@ -107,8 +107,15 @@ test("markdown: import reads headings and lists, not code", () => {
 
 test("markdown: outline survives export and import; full note keeps tags", async () => {
     assert.equal(show(markdownToMindMap(mindMapToOutline(sample()), "R")), show(sample()));
-    const full = await mindMapToFullNote(node("root", "[[N]]"), async () => "# Title\n#tag\n```\n# code\n```");
-    assert.equal(full, "- **[[N]]**\n    **◈ Title**\n    #tag\n    ```\n    # code\n    ```\n");
+    const map = node("root", "Book", { ...node("a", "[[dir/N|Name]]", node("a1", "Scene")), note: "own" }, { ...node("b", "B"), note: "\n### X\n#### Y\n" });
+    const full = await mindMapToFullNote(map, async () => "# Title\n#tag\n```\n# code\n```\n## Sub\n");
+    assert.equal(
+        full,
+        "# Book\n\n## Name\n\n### Title\n#tag\n```\n# code\n```\n#### Sub\n\nown\n\n### Scene\n\n## B\n\n### X\n#### Y\n"
+    );
+    let deep = node("7", "seven");
+    for (let i = 6; i > 0; i--) deep = node(String(i), String(i), deep);
+    assert.ok((await mindMapToFullNote(deep, async () => null)).endsWith("###### 6\n\n**seven**\n"));
 });
 
 test("opml: round trip with special characters and note bodies", async () => {

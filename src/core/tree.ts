@@ -32,6 +32,28 @@ export function walkTree(node: MindMapNode, visit: (node: MindMapNode) => void):
     for (const child of node.children) walkTree(child, visit);
 }
 
+/** Applies `update` to the title and memo of every node; returns whether anything changed. */
+export function updateTexts(root: MindMapNode, update: (text: string) => string): boolean {
+    let changed = false;
+    walkTree(root, (node) => {
+        const text = update(node.text);
+        const note = node.note === undefined ? undefined : update(node.note);
+        if (text === node.text && note === node.note) return;
+        node.text = text;
+        if (note !== undefined) node.note = note;
+        changed = true;
+    });
+    return changed;
+}
+
+/** Two nodes trade places while their children stay where they are. */
+export function swapContents(a: MindMapNode, b: MindMapNode): void {
+    const contentOf = ({ text, note, expanded, color }: MindMapNode) => ({ text, note, expanded, color });
+    const [first, second] = [contentOf(a), contentOf(b)];
+    Object.assign(a, second);
+    Object.assign(b, first);
+}
+
 interface Placed {
     node: MindMapNode;
     parent: MindMapNode;
