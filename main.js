@@ -532,7 +532,6 @@ var NODE_PADDING = 40;
 var MIN_NODE_WIDTH = 120;
 var ICON_SIZE = 14;
 var ICON_GAP = 6;
-var ICON_MARGIN = 3;
 var MEMO_ICON_PATH = "M21 6H3M15 12H3M17 18H3";
 var LINK_ICON_PATH = "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7ZM14 2v4a2 2 0 0 0 2 2h4M10 9H8M16 13H8M16 17H8";
 var THEMES = ["default", "vibrant", "contrast"];
@@ -657,8 +656,7 @@ var MapPainter = class {
   }
   /** The icon before the title: a page for linked notes, lines for memos. */
   drawIcon(group, node, width) {
-    const textStart = (width + this.iconSpace(node) - this.getTextWidth(node.text)) / 2;
-    const x = Math.max(ICON_MARGIN, textStart - ICON_GAP - ICON_SIZE);
+    const x = (width - ICON_SIZE - ICON_GAP - this.getTextWidth(node.text)) / 2;
     const y = (NODE_HEIGHT - ICON_SIZE) / 2;
     return group.createSvg("path", {
       cls: "mindmap-node-icon",
@@ -3574,6 +3572,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     const icon = (_a = group.querySelector(".mindmap-node-icon")) != null ? _a : this.painter.drawIcon(group, node, width);
     const hint = this.painter.hasIcon(node) ? [] : ["is-hint"];
     icon.classList.add(...hint);
+    group.classList.toggle("has-hint", hint.length > 0);
     const hit = group.createSvg("rect", {
       cls: ["mindmap-memo-hit", ...hint],
       attr: {

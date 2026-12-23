@@ -1993,6 +1993,7 @@ export class MindMapView extends TextFileView {
         const icon = group.querySelector(".mindmap-node-icon") ?? this.painter.drawIcon(group, node, width);
         const hint = this.painter.hasIcon(node) ? [] : ["is-hint"];
         icon.classList.add(...hint);
+        group.classList.toggle("has-hint", hint.length > 0);
         const hit = group.createSvg("rect", {
             cls: ["mindmap-memo-hit", ...hint],
             attr: {

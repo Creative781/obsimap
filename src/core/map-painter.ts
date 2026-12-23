@@ -9,8 +9,6 @@ const NODE_PADDING = 40;
 const MIN_NODE_WIDTH = 120;
 export const ICON_SIZE = 14;
 export const ICON_GAP = 6;
-/** Smallest distance between an icon without a place of its own and the border of the node. */
-const ICON_MARGIN = 3;
 /** Lucide "align-left" and "file-text" */
 const MEMO_ICON_PATH = "M21 6H3M15 12H3M17 18H3";
 const LINK_ICON_PATH =
@@ -159,8 +157,8 @@ export class MapPainter {
 
     /** The icon before the title: a page for linked notes, lines for memos. */
     drawIcon(group: SVGGElement, node: MindMapNode, width: number): SVGPathElement {
-        const textStart = (width + this.iconSpace(node) - this.getTextWidth(node.text)) / 2;
-        const x = Math.max(ICON_MARGIN, textStart - ICON_GAP - ICON_SIZE);
+        // Icon and title are centered together. Where the icon is only a hint, the title makes room on hover.
+        const x = (width - ICON_SIZE - ICON_GAP - this.getTextWidth(node.text)) / 2;
         const y = (NODE_HEIGHT - ICON_SIZE) / 2;
         return group.createSvg("path", {
             cls: "mindmap-node-icon",

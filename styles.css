@@ -547,6 +547,16 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     opacity: 0.6;
 }
 
+/* Half of the icon and its gap, so that both are centered like in nodes with a text */
+.has-hint > .mindmap-node-text {
+    transition: transform 0.1s ease-in-out;
+}
+
+.is-mobile .has-hint > .is-selected ~ .mindmap-node-text,
+.has-hint:hover > .mindmap-node-text {
+    transform: translateX(10px);
+}
+
 .mindmap-memo-hit {
     cursor: pointer;
 }
