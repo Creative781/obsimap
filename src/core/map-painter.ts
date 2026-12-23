@@ -7,8 +7,8 @@ import type { Side } from "./tree";
 
 const NODE_PADDING = 40;
 const MIN_NODE_WIDTH = 120;
-const LINK_ICON_SIZE = 14;
-const LINK_ICON_GAP = 6;
+export const LINK_ICON_SIZE = 14;
+export const LINK_ICON_GAP = 6;
 /** Lucide "file-text" */
 const LINK_ICON_PATH =
     "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7ZM14 2v4a2 2 0 0 0 2 2h4M10 9H8M16 13H8M16 17H8";
@@ -47,6 +47,11 @@ export class MapPainter {
         const iconSpace = parseWikiLink(node.text) ? LINK_ICON_SIZE + LINK_ICON_GAP : 0;
         const width = Math.max(MIN_NODE_WIDTH, this.getTextWidth(node.text) + iconSpace + NODE_PADDING);
         return { width, height: NODE_HEIGHT };
+    }
+
+    /** Where the title of a linked node ends, in a node of the given width. */
+    linkTitleEnd(node: MindMapNode, width: number): number {
+        return (width + LINK_ICON_SIZE + LINK_ICON_GAP + this.getTextWidth(node.text)) / 2;
     }
 
     private getTextWidth(text: string): number {

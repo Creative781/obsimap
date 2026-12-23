@@ -1,4 +1,4 @@
-import { App, Component, MarkdownRenderer, resolveSubpath, setIcon, setTooltip } from "obsidian";
+import { App, Component, MarkdownRenderer, resolveSubpath } from "obsidian";
 import type { MindMapNode } from "../shared/types";
 import { parseWikiLink, type WikiLink } from "./links";
 import { stripFrontmatter } from "./markdown";
@@ -27,6 +27,36 @@ export function fitHeight(input: HTMLTextAreaElement): void {
     input.setCssProps({ height: `${input.scrollHeight}px` });
 }
 
+/**
+ * The first click of a double click already opens the editor, which can resize the card. The second
+ * one may then land beside the card and close the editor again, or select a random word in it.
+ * Returns a function that ends this early.
+ */
+function ignoreSecondClick(win: Window, first: MouseEvent): () => void {
+    let ignoring = false;
+    const onEvent = (e: MouseEvent) => {
+        if (e.type === "pointerdown") {
+            const distance = Math.hypot(e.clientX - first.clientX, e.clientY - first.clientY);
+            ignoring = e.button === 0 && distance < 8 && e.timeStamp - first.timeStamp < 500;
+        }
+        if (!ignoring) {
+            stop();
+            return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.type === "dblclick") stop();
+    };
+    const types = ["pointerdown", "mousedown", "dblclick"] as const;
+    const stop = () => {
+        win.clearTimeout(timer);
+        for (const type of types) win.removeEventListener(type, onEvent, true);
+    };
+    const timer = win.setTimeout(stop, 1000);
+    for (const type of types) win.addEventListener(type, onEvent, true);
+    return stop;
+}
+
 /** One piece of text: shown as rendered Markdown, and for memos editable after a click. */
 class TextBlock {
     readonly el: HTMLElement;
@@ -36,15 +66,18 @@ class TextBlock {
     private renderId = 0;
     private rendered: Component | null = null;
     private destroyed = false;
+    private acceptClicks: (() => void) | null = null;
 
     constructor(parent: HTMLElement, private host: NodeTextHost, private nodeId: string, private link: WikiLink | null) {
         this.el = parent.createDiv({ cls: ["mindmap-text-block", link ? "is-linked" : "is-memo"] });
         this.contentEl = this.el.createDiv({ cls: "mindmap-text-content" });
         if (link) {
-            const open = this.el.createDiv({ cls: ["mindmap-text-open", "clickable-icon"] });
-            setIcon(open, "lucide-external-link");
-            setTooltip(open, "Open note");
-            open.addEventListener("click", () => host.openLinkedNote(nodeId));
+            this.el.addEventListener("dblclick", (e) => {
+                if ((e.target as Element).closest("a")) return;
+                // The double click has selected a word.
+                this.el.win.getSelection()?.removeAllRanges();
+                host.openLinkedNote(nodeId);
+            });
         }
         this.el.addEventListener("click", (e) => this.onClick(e));
     }
@@ -134,6 +167,7 @@ class TextBlock {
         if (selection && !selection.isCollapsed) return;
         if (target.tagName === "INPUT") e.preventDefault();
         this.edit(this.sourceOffset(selection));
+        this.acceptClicks = ignoreSecondClick(this.el.win, e);
     }
 
     /** Position in the Markdown source for a click in the rendered text, as far as it can be found. */
@@ -201,6 +235,8 @@ class TextBlock {
         const input = this.input;
         if (!input) return;
         this.input = null;
+        this.acceptClicks?.();
+        this.acceptClicks = null;
         input.remove();
         this.contentEl.classList.remove("is-hidden");
         if (!this.destroyed) this.refresh();
@@ -233,6 +269,14 @@ export class NodeText {
 
     constructor(parent: HTMLElement, private host: NodeTextHost, private nodeId: string) {
         this.el = parent.createDiv({ cls: "mindmap-node-body" });
+        // The margin belongs to the text next to it.
+        this.el.addEventListener("dblclick", (e) => {
+            if (e.target !== this.el) return;
+            const memo = this.blocks.get("memo");
+            const isLinked = this.blocks.size > (memo ? 1 : 0);
+            if (isLinked && (!memo || e.clientY < memo.el.getBoundingClientRect().top)) host.openLinkedNote(nodeId);
+            else this.edit();
+        });
     }
 
     get isEditing(): boolean {

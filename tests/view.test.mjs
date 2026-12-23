@@ -265,6 +265,29 @@ test("a memo can be written in a node, is saved while typing, and is one undo st
     assert.equal(view.contentEl.querySelector(".mindmap-node-body"), null);
 });
 
+test("a double click opens a memo for writing even when its second click lands beside the card", async () => {
+    const { view } = await setup(node("root", "R", { ...node("a", "a"), note: "text", expanded: true }));
+    await flush();
+    const editing = () => view.contentEl.querySelector(".mindmap-text-input") !== null;
+    const send = (el, type, x = 50) => {
+        const e = new window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: 50 });
+        el.dispatchEvent(e);
+        return e;
+    };
+    const svg = view.contentEl.querySelector("svg.mindmap-svg, .mindmap-svg-container > svg");
+    send(view.contentEl.querySelector(".mindmap-text-content"), "click");
+    assert.ok(editing());
+    for (const type of ["pointerdown", "mousedown", "dblclick"]) assert.ok(send(svg, type).defaultPrevented, type);
+    assert.ok(editing());
+    // A click somewhere else still ends the editing.
+    send(svg, "pointerdown", 300);
+    await flush();
+    assert.ok(!editing());
+    // The margin around the text works too.
+    send(view.contentEl.querySelector(".mindmap-node-body"), "dblclick");
+    assert.ok(editing());
+});
+
 test("an opened link node shows the note and follows its changes; its memo stays", async () => {
     const { app, view } = await setup(node("root", "R", { ...node("a", "[[Foo]]"), note: "own words", expanded: true }));
     const cards = view.contentEl.querySelector(".mindmap-cards");
@@ -276,6 +299,37 @@ test("an opened link node shows the note and follows its changes; its memo stays
     app.metadataCache.trigger("changed", file);
     await flush();
     assert.equal(cards.textContent, "New bodyown words");
+});
+
+test("a linked note opens from its text and from the icon in the title", async () => {
+    const { app, view } = await setup(node("root", "R", { ...node("a", "[[Foo]]"), note: "own words", expanded: true }, { ...node("b", "b"), note: "x", expanded: true }));
+    await app.vault.create("Foo.md", "Body");
+    app.metadataCache.trigger("resolved");
+    await flush();
+    let opened = [];
+    view.openLinkedNote = async (id) => void opened.push(id);
+    const send = (el, type) => el.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0 }));
+    const editing = () => view.contentEl.querySelector(".mindmap-text-input") !== null;
+    const card = view.contentEl.querySelector('.mindmap-cards [data-node-id="a"]');
+    send(card.querySelector(".is-linked > .mindmap-text-content"), "dblclick");
+    assert.deepEqual([opened, editing()], [["a"], false]);
+    const icons = view.contentEl.querySelectorAll(".mindmap-open-hit");
+    assert.equal(icons.length, 1);
+    send(icons[0], "pointerdown");
+    send(window, "pointerup");
+    assert.deepEqual(opened, ["a", "a"]);
+    // The memo below the note is still for writing.
+    send(card.querySelector(".is-memo > .mindmap-text-content"), "click");
+    assert.deepEqual([opened.length, editing()], [2, true]);
+
+    opened = [];
+    view.toggleScrivenings();
+    await flush();
+    const buttons = view.contentEl.querySelectorAll(".mindmap-section-button");
+    send(buttons[1], "click");
+    assert.deepEqual(opened, ["a"]);
+    send(buttons[2], "click");
+    assert.deepEqual([opened.length, editing()], [1, true]);
 });
 
 test("creating a note from a node moves the memo into it", async () => {

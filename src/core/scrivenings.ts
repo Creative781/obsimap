@@ -42,6 +42,8 @@ class Section {
     readonly text: NodeText;
     readonly childrenEl: HTMLElement;
     private input: HTMLTextAreaElement | null = null;
+    private buttonEl: HTMLElement;
+    private isLinked: boolean | null = null;
 
     constructor(parent: HTMLElement, private host: ScriveningsHost, private nodeId: string, onDrag: (e: PointerEvent) => void) {
         this.el = parent.createDiv({ cls: "mindmap-section" });
@@ -55,10 +57,11 @@ class Section {
         });
         this.titleEl.addEventListener("dblclick", () => host.openNode(nodeId));
 
-        const write = this.headEl.createDiv({ cls: "mindmap-section-write" });
-        setIcon(write, "lucide-align-left");
-        setTooltip(write, "Write");
-        write.addEventListener("click", () => this.text.edit());
+        this.buttonEl = this.headEl.createDiv({ cls: "mindmap-section-button" });
+        this.buttonEl.addEventListener("click", () => {
+            if (this.isLinked) host.openLinkedNote(nodeId);
+            else this.text.edit();
+        });
 
         this.text = new NodeText(this.el, host, nodeId);
         this.childrenEl = this.el.createDiv({ cls: "mindmap-children" });
@@ -67,11 +70,16 @@ class Section {
     update(node: MindMapNode, level: number): void {
         this.el.setAttribute("data-level", String(Math.min(level, 4)));
         this.el.classList.toggle("has-children", node.children.length > 0);
-        this.headEl.classList.toggle("is-linked", parseWikiLink(node.text) !== null);
+        const isLinked = parseWikiLink(node.text) !== null;
+        if (isLinked !== this.isLinked) {
+            this.isLinked = isLinked;
+            setIcon(this.buttonEl, isLinked ? "lucide-external-link" : "lucide-align-left");
+            setTooltip(this.buttonEl, isLinked ? "Open note" : "Write");
+        }
         this.titleEl.setAttribute("role", "heading");
         this.titleEl.setAttribute("aria-level", String(level));
         this.titleEl.textContent = linkDisplayText(node.text) || "Untitled";
-        if (parseWikiLink(node.text)) {
+        if (isLinked) {
             const icon = createSpan({ cls: "mindmap-section-link-icon" });
             setIcon(icon, "lucide-file-text");
             this.titleEl.prepend(icon);

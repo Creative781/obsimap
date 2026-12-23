@@ -563,6 +563,10 @@ var MapPainter = class {
     const width = Math.max(MIN_NODE_WIDTH, this.getTextWidth(node.text) + iconSpace + NODE_PADDING);
     return { width, height: NODE_HEIGHT };
   }
+  /** Where the title of a linked node ends, in a node of the given width. */
+  linkTitleEnd(node, width) {
+    return (width + LINK_ICON_SIZE + LINK_ICON_GAP + this.getTextWidth(node.text)) / 2;
+  }
   getTextWidth(text) {
     var _a, _b, _c;
     const visible = this.visibleText(text);
@@ -1259,6 +1263,30 @@ function fitHeight(input) {
   input.style.removeProperty("height");
   input.setCssProps({ height: `${input.scrollHeight}px` });
 }
+function ignoreSecondClick(win, first) {
+  let ignoring = false;
+  const onEvent = (e) => {
+    if (e.type === "pointerdown") {
+      const distance = Math.hypot(e.clientX - first.clientX, e.clientY - first.clientY);
+      ignoring = e.button === 0 && distance < 8 && e.timeStamp - first.timeStamp < 500;
+    }
+    if (!ignoring) {
+      stop();
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.type === "dblclick") stop();
+  };
+  const types = ["pointerdown", "mousedown", "dblclick"];
+  const stop = () => {
+    win.clearTimeout(timer);
+    for (const type of types) win.removeEventListener(type, onEvent, true);
+  };
+  const timer = win.setTimeout(stop, 1e3);
+  for (const type of types) win.addEventListener(type, onEvent, true);
+  return stop;
+}
 var TextBlock = class {
   constructor(parent, host, nodeId, link) {
     this.host = host;
@@ -1269,13 +1297,16 @@ var TextBlock = class {
     this.renderId = 0;
     this.rendered = null;
     this.destroyed = false;
+    this.acceptClicks = null;
     this.el = parent.createDiv({ cls: ["mindmap-text-block", link ? "is-linked" : "is-memo"] });
     this.contentEl = this.el.createDiv({ cls: "mindmap-text-content" });
     if (link) {
-      const open = this.el.createDiv({ cls: ["mindmap-text-open", "clickable-icon"] });
-      (0, import_obsidian6.setIcon)(open, "lucide-external-link");
-      (0, import_obsidian6.setTooltip)(open, "Open note");
-      open.addEventListener("click", () => host.openLinkedNote(nodeId));
+      this.el.addEventListener("dblclick", (e) => {
+        var _a;
+        if (e.target.closest("a")) return;
+        (_a = this.el.win.getSelection()) == null ? void 0 : _a.removeAllRanges();
+        host.openLinkedNote(nodeId);
+      });
     }
     this.el.addEventListener("click", (e) => this.onClick(e));
   }
@@ -1359,6 +1390,7 @@ ${text || message}`;
     if (selection && !selection.isCollapsed) return;
     if (target.tagName === "INPUT") e.preventDefault();
     this.edit(this.sourceOffset(selection));
+    this.acceptClicks = ignoreSecondClick(this.el.win, e);
   }
   /** Position in the Markdown source for a click in the rendered text, as far as it can be found. */
   sourceOffset(selection) {
@@ -1418,9 +1450,12 @@ ${text || message}`;
     });
   }
   stopEditing() {
+    var _a;
     const input = this.input;
     if (!input) return;
     this.input = null;
+    (_a = this.acceptClicks) == null ? void 0 : _a.call(this);
+    this.acceptClicks = null;
     input.remove();
     this.contentEl.classList.remove("is-hidden");
     if (!this.destroyed) this.refresh();
@@ -1451,6 +1486,13 @@ var NodeText = class {
     this.nodeId = nodeId;
     this.blocks = /* @__PURE__ */ new Map();
     this.el = parent.createDiv({ cls: "mindmap-node-body" });
+    this.el.addEventListener("dblclick", (e) => {
+      if (e.target !== this.el) return;
+      const memo = this.blocks.get("memo");
+      const isLinked = this.blocks.size > (memo ? 1 : 0);
+      if (isLinked && (!memo || e.clientY < memo.el.getBoundingClientRect().top)) host.openLinkedNote(nodeId);
+      else this.edit();
+    });
   }
   get isEditing() {
     return Array.from(this.blocks.values()).some((block) => block.isEditing);
@@ -1504,6 +1546,7 @@ var Section = class {
     this.host = host;
     this.nodeId = nodeId;
     this.input = null;
+    this.isLinked = null;
     this.el = parent.createDiv({ cls: "mindmap-section" });
     if (nodeId !== "root") this.el.createDiv({ cls: "mindmap-edge" });
     this.headEl = this.el.createDiv({ cls: "mindmap-section-head" });
@@ -1514,21 +1557,27 @@ var Section = class {
       onDrag(e);
     });
     this.titleEl.addEventListener("dblclick", () => host.openNode(nodeId));
-    const write = this.headEl.createDiv({ cls: "mindmap-section-write" });
-    (0, import_obsidian7.setIcon)(write, "lucide-align-left");
-    (0, import_obsidian7.setTooltip)(write, "Write");
-    write.addEventListener("click", () => this.text.edit());
+    this.buttonEl = this.headEl.createDiv({ cls: "mindmap-section-button" });
+    this.buttonEl.addEventListener("click", () => {
+      if (this.isLinked) host.openLinkedNote(nodeId);
+      else this.text.edit();
+    });
     this.text = new NodeText(this.el, host, nodeId);
     this.childrenEl = this.el.createDiv({ cls: "mindmap-children" });
   }
   update(node, level) {
     this.el.setAttribute("data-level", String(Math.min(level, 4)));
     this.el.classList.toggle("has-children", node.children.length > 0);
-    this.headEl.classList.toggle("is-linked", parseWikiLink(node.text) !== null);
+    const isLinked = parseWikiLink(node.text) !== null;
+    if (isLinked !== this.isLinked) {
+      this.isLinked = isLinked;
+      (0, import_obsidian7.setIcon)(this.buttonEl, isLinked ? "lucide-external-link" : "lucide-align-left");
+      (0, import_obsidian7.setTooltip)(this.buttonEl, isLinked ? "Open note" : "Write");
+    }
     this.titleEl.setAttribute("role", "heading");
     this.titleEl.setAttribute("aria-level", String(level));
     this.titleEl.textContent = linkDisplayText(node.text) || "Untitled";
-    if (parseWikiLink(node.text)) {
+    if (isLinked) {
       const icon = createSpan({ cls: "mindmap-section-link-icon" });
       (0, import_obsidian7.setIcon)(icon, "lucide-file-text");
       this.titleEl.prepend(icon);
@@ -1768,6 +1817,7 @@ var HISTORY_LIMIT = 50;
 var DROP_LINE_GAP = 6;
 var VIEW_PADDING = 24;
 var OPENING_MARGIN = 80;
+var OPEN_NOTE_PATH = "M15 3h6v6 M10 14L21 3 M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6";
 var MEMO_ICON_SIZE = 10;
 var MEMO_OPEN_PATH = "M21 6H3M15 12H3M17 18H3";
 var MEMO_CLOSE_PATH = "M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11";
@@ -3056,6 +3106,15 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
           const node = findNodeById(this.root, nodeId);
           const isBlank = !(node == null ? void 0 : node.note) && !parseWikiLink((_a = node == null ? void 0 : node.text) != null ? _a : "");
           this.containerEl.win.setTimeout(() => this.toggleMemo(nodeId, isBlank), 0);
+        } else if (target.closest(".mindmap-open-hit")) {
+          e.preventDefault();
+          this.trackPointer(e, {
+            move: () => {
+            },
+            end: (up) => {
+              if (up) void this.openLinkedNote(nodeId);
+            }
+          });
         } else if (target.closest(".mindmap-node-toggle-hit")) {
           e.preventDefault();
           this.toggleCollapse([nodeId]);
@@ -3085,7 +3144,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     this.registerDomEvent(container, "dblclick", (e) => {
       var _a;
       const nodeId = this.nodeIdFromEvent(e);
-      if (!nodeId || ((_a = targetElement(e)) == null ? void 0 : _a.closest(".mindmap-node-toggle-hit, .mindmap-memo-hit, .mindmap-cards, .mindmap-scrivenings"))) return;
+      if (!nodeId || ((_a = targetElement(e)) == null ? void 0 : _a.closest(".mindmap-node-toggle-hit, .mindmap-memo-hit, .mindmap-open-hit, .mindmap-cards, .mindmap-scrivenings"))) return;
       this.openOrEdit(nodeId);
     });
     this.registerDomEvent(
@@ -3441,6 +3500,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     }
     const rect = this.painter.drawNodeBox(group, node, size);
     this.drawMemoButton(group, node, size.width);
+    if (node.expanded && parseWikiLink(node.text)) this.drawOpenButton(group, node, size.width);
     rect.classList.toggle("is-selected", this.selectedNodeIds.has(node.id));
     this.nodeElements.set(node.id, { group, rect });
     if (!node.collapsed) for (const child of node.children) this.drawNodes(g, child);
@@ -3462,11 +3522,28 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
       attr: { r: 14, fill: "white", "fill-opacity": 0, "aria-label": node.expanded ? "Close memo" : "Open memo" }
     });
   }
+  /** Opens the linked note. Appears right after the title while the pointer is on it. */
+  drawOpenButton(group, node, width) {
+    const x = this.painter.linkTitleEnd(node, width) + LINK_ICON_GAP;
+    const button = group.createSvg("g", {
+      cls: "mindmap-open-button",
+      attr: { transform: `translate(${x}, ${(NODE_HEIGHT - LINK_ICON_SIZE) / 2})` }
+    });
+    button.createSvg("path", {
+      cls: "mindmap-open-icon",
+      attr: { d: OPEN_NOTE_PATH, transform: `scale(${LINK_ICON_SIZE / 24})` }
+    });
+    button.createSvg("rect", {
+      cls: "mindmap-open-hit",
+      attr: { x: -4, y: -4, width: LINK_ICON_SIZE + 10, height: LINK_ICON_SIZE + 10, fill: "white", "fill-opacity": 0, "aria-label": "Open note" }
+    });
+  }
   sizeOf(node) {
     const size = this.painter.sizeOf(node);
     const card = this.cards.get(node.id);
     if (!card) return size;
-    return { width: Math.max(size.width, this.settings.memoWidth), height: NODE_HEIGHT + card.el.offsetHeight };
+    const titleWidth = size.width + (parseWikiLink(node.text) ? 2 * (LINK_ICON_SIZE + LINK_ICON_GAP) : 0);
+    return { width: Math.max(titleWidth, this.settings.memoWidth), height: NODE_HEIGHT + card.el.offsetHeight };
   }
   // ---------------------------------------------------------------- tooltip
   updateTooltip(nodeId, clientX, clientY) {

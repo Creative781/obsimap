@@ -571,6 +571,45 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     cursor: pointer;
 }
 
+/* Opens the linked note, right after the title of an opened node */
+.mindmap-open-button {
+    opacity: 0;
+    transition: opacity 0.1s ease-in-out;
+}
+
+[data-node-id]:hover > .mindmap-open-button,
+.is-mobile .mindmap-open-button {
+    opacity: 1;
+}
+
+.is-editing > .mindmap-open-button {
+    display: none;
+}
+
+.mindmap-open-icon {
+    fill: none;
+    stroke: var(--text-muted);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.mindmap-open-button:hover > .mindmap-open-icon {
+    stroke: var(--text-normal);
+}
+
+.is-selected ~ .mindmap-open-button > .mindmap-open-icon {
+    stroke: var(--text-on-accent);
+}
+
+.mindmap-drawing .mindmap-svg [data-color] > .is-selected ~ .mindmap-open-button > .mindmap-open-icon {
+    stroke: #111111;
+}
+
+.mindmap-open-hit {
+    cursor: pointer;
+}
+
 /* Texts of opened nodes, placed over the drawing */
 .mindmap-cards {
     position: absolute;
@@ -656,18 +695,6 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     display: none;
 }
 
-.mindmap-text-open {
-    position: absolute;
-    top: -4px;
-    right: -8px;
-    opacity: 0;
-}
-
-.mindmap-text-block:hover > .mindmap-text-open,
-.is-mobile .mindmap-text-open {
-    opacity: 1;
-}
-
 .mind-map-view textarea.mindmap-text-input,
 .mind-map-view textarea.mindmap-section-input {
     display: block;
@@ -743,7 +770,7 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     }
 
     /* Takes no room, so that the topic is exactly in the middle */
-    .is-split > .mindmap-section > .mindmap-section-head > .mindmap-section-write {
+    .is-split > .mindmap-section > .mindmap-section-head > .mindmap-section-button {
         margin-right: -28px;
     }
 
@@ -863,7 +890,7 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
 }
 
 .is-editing > .mindmap-section-title,
-.is-editing > .mindmap-section-write {
+.is-editing > .mindmap-section-button {
     display: none;
 }
 
@@ -877,8 +904,8 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     overflow: hidden;
 }
 
-/* Starts a text below a node that has none */
-.mindmap-section-write {
+/* Starts a text below a node, or opens the note it links to */
+.mindmap-section-button {
     display: flex;
     padding: 4px;
     color: var(--text-faint);
@@ -887,17 +914,13 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     --icon-size: 14px;
 }
 
-.mindmap-section-write:hover {
+.mindmap-section-button:hover {
     color: var(--text-normal);
 }
 
-.mindmap-section-head:hover > .mindmap-section-write,
-.is-mobile .is-selected > .mindmap-section-write {
+.mindmap-section-head:hover > .mindmap-section-button,
+.is-mobile .is-selected > .mindmap-section-button {
     opacity: 1;
-}
-
-.mindmap-section-head.is-linked > .mindmap-section-write {
-    display: none;
 }
 
 /* Edges from a node to its children; indentation, color and width show the level */

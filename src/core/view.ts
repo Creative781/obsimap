@@ -5,7 +5,7 @@ import { mainKey, matchesHotkey } from "./hotkeys";
 import { BRANCH_GAP, layoutTree, mapBounds, NODE_HEIGHT, nodeBounds, SIBLING_DROP_GAP, type NodeSize } from "./layout";
 import { linkDisplayText, parseWikiLink, sanitizeFileName } from "./links";
 import type MindMapPlugin from "./main";
-import { applyTheme, MapPainter } from "./map-painter";
+import { applyTheme, LINK_ICON_GAP, LINK_ICON_SIZE, MapPainter } from "./map-painter";
 import { markdownToMindMap, mindMapToFullNote, mindMapToOutline } from "./markdown";
 import { NoteSuggestModal, RenameModal } from "./modals";
 import { NodeText } from "./node-text";
@@ -73,6 +73,7 @@ const DROP_LINE_GAP = 6;
 const VIEW_PADDING = 24;
 /** Space to the left of a map that only grows to the right. */
 const OPENING_MARGIN = 80;
+const OPEN_NOTE_PATH = "M15 3h6v6 M10 14L21 3 M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6";
 const MEMO_ICON_SIZE = 10;
 /** Lucide "align-left" and "undo-2" */
 const MEMO_OPEN_PATH = "M21 6H3M15 12H3M17 18H3";
@@ -1506,6 +1507,14 @@ export class MindMapView extends TextFileView {
                     const isBlank = !node?.note && !parseWikiLink(node?.text ?? "");
                     // Later, because the browser moves the focus after this event.
                     this.containerEl.win.setTimeout(() => this.toggleMemo(nodeId, isBlank), 0);
+                } else if (target.closest(".mindmap-open-hit")) {
+                    e.preventDefault();
+                    this.trackPointer(e, {
+                        move: () => {},
+                        end: (up) => {
+                            if (up) void this.openLinkedNote(nodeId);
+                        },
+                    });
                 } else if (target.closest(".mindmap-node-toggle-hit")) {
                     e.preventDefault();
                     this.toggleCollapse([nodeId]);
@@ -1537,7 +1546,7 @@ export class MindMapView extends TextFileView {
 
         this.registerDomEvent(container, "dblclick", (e) => {
             const nodeId = this.nodeIdFromEvent(e);
-            if (!nodeId || targetElement(e)?.closest(".mindmap-node-toggle-hit, .mindmap-memo-hit, .mindmap-cards, .mindmap-scrivenings")) return;
+            if (!nodeId || targetElement(e)?.closest(".mindmap-node-toggle-hit, .mindmap-memo-hit, .mindmap-open-hit, .mindmap-cards, .mindmap-scrivenings")) return;
             this.openOrEdit(nodeId);
         });
 
@@ -1921,6 +1930,7 @@ export class MindMapView extends TextFileView {
         }
         const rect = this.painter.drawNodeBox(group, node, size);
         this.drawMemoButton(group, node, size.width);
+        if (node.expanded && parseWikiLink(node.text)) this.drawOpenButton(group, node, size.width);
         rect.classList.toggle("is-selected", this.selectedNodeIds.has(node.id));
         this.nodeElements.set(node.id, { group, rect });
 
@@ -1945,11 +1955,30 @@ export class MindMapView extends TextFileView {
         });
     }
 
+    /** Opens the linked note. Appears right after the title while the pointer is on it. */
+    private drawOpenButton(group: SVGGElement, node: MindMapNode, width: number): void {
+        const x = this.painter.linkTitleEnd(node, width) + LINK_ICON_GAP;
+        const button = group.createSvg("g", {
+            cls: "mindmap-open-button",
+            attr: { transform: `translate(${x}, ${(NODE_HEIGHT - LINK_ICON_SIZE) / 2})` },
+        });
+        button.createSvg("path", {
+            cls: "mindmap-open-icon",
+            attr: { d: OPEN_NOTE_PATH, transform: `scale(${LINK_ICON_SIZE / 24})` },
+        });
+        button.createSvg("rect", {
+            cls: "mindmap-open-hit",
+            attr: { x: -4, y: -4, width: LINK_ICON_SIZE + 10, height: LINK_ICON_SIZE + 10, fill: "white", "fill-opacity": 0, "aria-label": "Open note" },
+        });
+    }
+
     private sizeOf(node: MindMapNode): NodeSize {
         const size = this.painter.sizeOf(node);
         const card = this.cards.get(node.id);
         if (!card) return size;
-        return { width: Math.max(size.width, this.settings.memoWidth), height: NODE_HEIGHT + card.el.offsetHeight };
+        // Room for the button after a long title; twice, because the title is centered.
+        const titleWidth = size.width + (parseWikiLink(node.text) ? 2 * (LINK_ICON_SIZE + LINK_ICON_GAP) : 0);
+        return { width: Math.max(titleWidth, this.settings.memoWidth), height: NODE_HEIGHT + card.el.offsetHeight };
     }
 
     // ---------------------------------------------------------------- tooltip
