@@ -435,7 +435,7 @@ function nestHeadings(content, parentLevel) {
   }).join("\n");
 }
 function stripBlankEdges(text) {
-  return text.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd();
+  return text.replace(/^(?:[ \t]*\r?\n)+/, "").replace(/\s+$/, "");
 }
 async function mindMapToFullNote(root, readLinkedNote) {
   const parts = [];
@@ -2387,7 +2387,9 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     let level = [this.root];
     while (level.length > 0) {
       if (level.some((n) => n.id === nodeId)) return level;
-      level = level.flatMap((n) => n.collapsed ? [] : n.children);
+      const next = [];
+      for (const n of level) if (!n.collapsed) next.push(...n.children);
+      level = next;
     }
     return [];
   }

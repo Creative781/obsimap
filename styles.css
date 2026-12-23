@@ -946,13 +946,19 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     background-color: var(--mindmap-guide);
 }
 
+/* The space around the text belongs to its blocks, so nodes without text take up none */
 .mindmap-section > .mindmap-node-body {
+    display: flow-root;
     position: relative;
-    padding: 2px 0 14px 32px;
+    padding-left: 32px;
 }
 
-.mindmap-section > .mindmap-node-body:not(:has(> :not(.is-blank))) {
-    padding: 0;
+.mindmap-section > .mindmap-node-body > .mindmap-text-block:first-child {
+    margin-top: 2px;
+}
+
+.mindmap-section > .mindmap-node-body > .mindmap-text-block:last-child {
+    margin-bottom: 14px;
 }
 
 .has-children > .mindmap-node-body::before {

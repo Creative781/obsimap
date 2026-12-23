@@ -86,7 +86,7 @@ function nestHeadings(content: string, parentLevel: number): string {
 }
 
 function stripBlankEdges(text: string): string {
-    return text.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd();
+    return text.replace(/^(?:[ \t]*\r?\n)+/, "").replace(/\s+$/, "");
 }
 
 /** The whole map as one text: nodes become headings of their level, followed by linked notes and memos. */

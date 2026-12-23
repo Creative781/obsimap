@@ -725,7 +725,9 @@ export class MindMapView extends TextFileView {
         let level = [this.root];
         while (level.length > 0) {
             if (level.some((n) => n.id === nodeId)) return level;
-            level = level.flatMap((n) => (n.collapsed ? [] : n.children));
+            const next: MindMapNode[] = [];
+            for (const n of level) if (!n.collapsed) next.push(...n.children);
+            level = next;
         }
         return [];
     }
