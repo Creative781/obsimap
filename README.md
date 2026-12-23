@@ -9,7 +9,7 @@ An Obsidian plugin for laying out your thoughts as a mind map, writing inside it
 
 ### Write long texts inside nodes (memos)
 
-Open a node as a card and write as much as you like, with line breaks, headings, lists, and other Markdown. Opening a node that links to a note shows the content of that note. `Ctrl + E` opens or closes one node, `Ctrl + Shift + E` all of them.
+Open a node as a card and write as much as you like, with line breaks, headings, lists, and other Markdown. Opening a node that links to a note shows the content of that note. Click the icon before the title or press `Ctrl + E` to open a node, and `Esc` to close it. `Ctrl + Shift + E` opens or closes all of them. Double-click the content of a linked note to open the note itself.
 
 ### See the whole map as a text (scrivenings view)
 
@@ -55,7 +55,7 @@ On a Mac, `Cmd` works as well as `Ctrl`.
 | Open linked note          | `Ctrl + Shift + L` or double-click |
 | Navigation                | Arrow keys                         |
 | Reorder nodes             | `Shift + Arrow keys`               |
-| Open or close memo        | `Ctrl + E`                         |
+| Open or close memo        | `Ctrl + E`, `Esc` closes it        |
 | Show or hide all memos    | `Ctrl + Shift + E`                 |
 | Undo / redo               | `Ctrl + Z` / `Ctrl + Shift + Z`    |
 
@@ -96,6 +96,12 @@ MIT
 
 Your support helps updates faster.
 
+- ☑ **Simpler nodes** (1.5.0, 2026-12-23)
+  - **One icon per node** — The icon before the title opens and closes the content: a page for linked notes, lines for memos. The round button on the edge of the node is gone.
+  - **Close with `Esc`** — Press `Esc` while reading or writing to go back to the closed node.
+  - **Open linked notes** — Double-click the content of a linked note, or click the icon after the title, to open the note itself.
+  - **Naming nodes** — The text field has the shape and text size of the node and grows as you type.
+  - **Clearer menu icon** — The button for all memos shows whether it will open or close them.
 - ☑ **Writing features** (1.3.0, 2026-12-23)
   - **Memos** — Open a node as a card and write long texts in Markdown. Nodes that link to a note show the content of that note. The card size can be changed in the settings.
   - **Scrivenings view** — See the whole map as a text that runs from top to bottom, and edit it right there. Indentation and connecting lines show the level of each node, and the left and right sides of a radial map appear as two texts side by side.
@@ -121,7 +127,7 @@ Your support helps updates faster.
 
 ### 노드 안에 긴 글 쓰기 (메모)
 
-노드를 카드처럼 펼쳐 긴 글을 쓸 수 있습니다. 줄바꿈, 제목, 목록 같은 마크다운도 그대로 쓸 수 있습니다. 노트를 연결한 노드를 펼치면 그 노트의 내용이 보입니다. `Ctrl + E`로 하나씩, `Ctrl + Shift + E`로 한꺼번에 펼치고 접습니다.
+노드를 카드처럼 펼쳐 긴 글을 쓸 수 있습니다. 줄바꿈, 제목, 목록 같은 마크다운도 그대로 쓸 수 있습니다. 노트를 연결한 노드를 펼치면 그 노트의 내용이 보입니다. 제목 앞 아이콘을 누르거나 `Ctrl + E`로 펼치고, `Esc`로 접습니다. `Ctrl + Shift + E`는 한꺼번에 펼치고 접습니다. 연결된 노트의 내용을 더블 클릭하면 원래 노트가 열립니다.
 
 ### 맵 전체를 글처럼 보기 (스크리브닝 보기)
 
@@ -167,7 +173,7 @@ Your support helps updates faster.
 | 연결된 노트 열기    | `Ctrl + Shift + L` 또는 더블 클릭 |
 | 노드 간 이동      | 방향키                         |
 | 노드 위치 재정렬    | `Shift + 방향키`               |
-| 메모 열기 / 닫기   | `Ctrl + E`                  |
+| 메모 열기 / 닫기   | `Ctrl + E`, 닫기는 `Esc`도 가능 |
 | 메모 전체 보기 / 숨기기 | `Ctrl + Shift + E`     |
 | 실행 취소 / 다시 실행 | `Ctrl + Z` / `Ctrl + Shift + Z` |
 
@@ -207,6 +213,12 @@ MIT
 
 여러분의 후원이 업데이트를 더 빠르게 하는 데 도움이 됩니다.
 
+- ☑ **더 단순해진 노드** (1.5.0, 2026-12-23)
+  - **노드마다 아이콘 하나** — 제목 앞 아이콘으로 내용을 펼치고 접습니다. 연결된 노트는 문서 모양, 메모는 줄 모양입니다. 노드 가장자리에 있던 동그란 버튼은 없앴습니다.
+  - **`Esc`로 닫기** — 내용을 읽거나 쓰다가 `Esc`를 누르면 접힌 노드로 돌아갑니다.
+  - **연결된 노트 열기** — 연결된 노트의 내용을 더블 클릭하거나 제목 뒤 아이콘을 누르면 원래 노트가 열립니다.
+  - **노드 이름 넣기** — 입력창이 노드와 같은 모양과 글자 크기로 보이고, 글자를 넣는 만큼 늘어납니다.
+  - **알아보기 쉬운 메뉴 아이콘** — 메모 전체 버튼이 펼칠 차례인지 접을 차례인지 보여 줍니다.
 - ☑ **글쓰기 기능** (1.3.0, 2026-12-23)
   - **노드 메모** — 노드를 카드로 펼쳐 마크다운으로 긴 글을 쓸 수 있습니다. 노트를 연결한 노드는 그 노트의 내용을 보여 줍니다. 카드 크기는 설정에서 바꿉니다.
   - **스크리브닝 보기** — 맵 전체를 위에서 아래로 이어지는 글로 보면서 바로 고칠 수 있습니다. 노드의 단계는 들여쓰기와 연결선으로 구분되고, 방사형 맵은 왼쪽과 오른쪽이 두 편의 글로 나란히 보입니다.

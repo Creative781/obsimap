@@ -1,6 +1,6 @@
 {
     "name": "obsimap",
-    "version": "1.3.2",
+    "version": "1.5.0",
     "description": "A powerful keyboard-centric mind map plugin for Obsidian.",
     "main": "main.js",
     "scripts": {

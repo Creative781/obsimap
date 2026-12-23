@@ -235,7 +235,7 @@ test("linked notes are drawn with an icon and without brackets", async () => {
     const { view } = await setup(node("root", "R", node("a", "[[dir/Foo]]")));
     const group = view.contentEl.querySelector('[data-node-id="a"]');
     assert.equal(group.querySelector(".mindmap-node-text").textContent, "Foo");
-    assert.ok(group.querySelector(".mindmap-node-link-icon"));
+    assert.ok(group.querySelector(".mindmap-node-icon"));
 });
 
 const byId = (view, id) => view.mindMapData.root.children.find((c) => c.id === id);
@@ -256,7 +256,11 @@ test("a memo can be written in a node, is saved while typing, and is one undo st
     assert.equal(parseMindMapFile(app.contentOf("A.mindmap")).root.children[0].note, "# Chapter\n\n```json\nfirst\n```\nsecond");
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     await flush();
+    // Escape closes the node as well.
+    assert.equal(byId(view, "a").expanded, undefined);
     assert.equal(view.contentEl.querySelector(".mindmap-text-input"), null);
+    press("z", { metaKey: true });
+    await flush();
     assert.ok(view.contentEl.querySelector(".mindmap-cards").textContent.includes("second"));
     press("z", { metaKey: true });
     assert.equal(byId(view, "a").note, undefined);
@@ -299,6 +303,62 @@ test("an opened link node shows the note and follows its changes; its memo stays
     app.metadataCache.trigger("changed", file);
     await flush();
     assert.equal(cards.textContent, "New bodyown words");
+});
+
+test("Escape closes the text that is being read", async () => {
+    const { view } = await setup(node("root", "R", { ...node("a", "a"), note: "A", expanded: true }, { ...node("b", "[[Foo]]"), expanded: true }));
+    view.selectOnly("a");
+    press("Escape");
+    assert.deepEqual([byId(view, "a").expanded, byId(view, "b").expanded, view.selectedNodeId], [undefined, true, "a"]);
+    // Nothing more to close here.
+    press("Escape");
+    assert.equal(byId(view, "b").expanded, true);
+    // A press on a text selects its node.
+    view.contentEl.querySelector('.mindmap-cards [data-node-id="b"] .mindmap-text-block').dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    press("Escape");
+    assert.deepEqual([byId(view, "b").expanded, view.selectedNodeId], [undefined, "b"]);
+});
+
+test("the title field grows with the text", async () => {
+    const { view } = await setup(node("root", "R", node("a", "a")));
+    Object.defineProperty(view.svgContainerEl, "getBoundingClientRect", { value: () => ({ left: 0, top: 0, width: 800, height: 600 }) });
+    view.editNode("a");
+    const input = view.contentEl.querySelector(".mindmap-edit-input");
+    const type = (text) => {
+        input.value = text;
+        input.dispatchEvent(new window.Event("input", { bubbles: true }));
+        return parseFloat(input.style.width);
+    };
+    const short = type("ab");
+    assert.ok(type("a much longer title than before") > short);
+    // Never beyond the pane, so that the cursor stays visible.
+    assert.ok(type("x".repeat(500)) <= 800);
+    assert.equal(input.style.fontSize, "14px");
+});
+
+test("the icon before the title opens and closes the text of memo and linked nodes", async () => {
+    const { view } = await setup(node("root", "R", { ...node("a", "a"), note: "A" }, node("b", "[[Foo]]"), node("c", "c")));
+    const child = (id) => byId(view, id);
+    const click = async (id, x = 0) => {
+        const send = (el, type, clientX) => el.dispatchEvent(Object.assign(new window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX }), { pointerId: 1, pointerType: "mouse" }));
+        send(view.contentEl.querySelector(`.mindmap-svg [data-node-id="${id}"] .mindmap-memo-hit`), "pointerdown", 0);
+        if (x) send(window, "pointermove", x);
+        send(window, "pointerup", x);
+        await flush();
+    };
+    for (const id of ["a", "b"]) {
+        await click(id);
+        assert.equal(child(id).expanded, true, id);
+        assert.equal(view.contentEl.querySelector(".mindmap-text-input"), null);
+        await click(id);
+        assert.equal(child(id).expanded, undefined, id);
+    }
+    // Dragging a node by its icon does not open it.
+    await click("a", 5000);
+    assert.equal(child("a").expanded, undefined);
+    // A node without a text can be written in at once.
+    await click("c");
+    assert.ok(view.contentEl.querySelector(".mindmap-text-input"));
 });
 
 test("a linked note opens from its text and from the icon in the title", async () => {
@@ -404,17 +464,21 @@ test("scrivenings show the map as one text that is edited like the map", async (
     assert.equal(view.selectedNodeId, "a");
 });
 
-test("all memos can be shown and hidden at once; linked nodes always show the button", async () => {
+test("all memos can be shown and hidden at once; linked nodes always show the icon", async () => {
     const { app, view } = await setup(node("root", "R", { ...node("a", "a"), note: "A" }, node("b", "[[Foo]]"), node("c", "c"), node("d", "[[Missing]]")));
     await app.vault.create("Foo.md", "Body");
     const open = () => view.mindMapData.root.children.filter((c) => c.expanded).map((c) => c.id).join();
-    const shown = (id) => view.contentEl.querySelector(`[data-node-id="${id}"] .mindmap-memo-button`).classList.contains("is-shown");
-    assert.deepEqual(["a", "b", "c"].map(shown), [true, true, false]);
+    const hidden = (id) => view.contentEl.querySelector(`[data-node-id="${id}"] .mindmap-node-icon`).classList.contains("is-hint");
+    assert.deepEqual(["a", "b", "c"].map(hidden), [false, false, true]);
+    const icon = () => view.memosButton.getAttribute("data-icon");
     view.toggleMemo("a", false);
+    assert.equal(icon(), "lucide-chevrons-up-down");
     press("e", { metaKey: true, shiftKey: true });
     assert.equal(open(), "a,b");
+    assert.equal(icon(), "lucide-chevrons-down-up");
     press("e", { metaKey: true, shiftKey: true });
     assert.equal(open(), "");
+    assert.equal(icon(), "lucide-chevrons-up-down");
     press("z", { metaKey: true });
     assert.equal(open(), "a,b");
 });

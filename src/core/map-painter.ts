@@ -7,9 +7,12 @@ import type { Side } from "./tree";
 
 const NODE_PADDING = 40;
 const MIN_NODE_WIDTH = 120;
-export const LINK_ICON_SIZE = 14;
-export const LINK_ICON_GAP = 6;
-/** Lucide "file-text" */
+export const ICON_SIZE = 14;
+export const ICON_GAP = 6;
+/** Smallest distance between an icon without a place of its own and the border of the node. */
+const ICON_MARGIN = 3;
+/** Lucide "align-left" and "file-text" */
+const MEMO_ICON_PATH = "M21 6H3M15 12H3M17 18H3";
 const LINK_ICON_PATH =
     "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7ZM14 2v4a2 2 0 0 0 2 2h4M10 9H8M16 13H8M16 17H8";
 
@@ -42,27 +45,44 @@ export class MapPainter {
         return `${Array.from(text).slice(0, this.getSettings().maxNodeLength).join("")}...`;
     }
 
+    /** Nodes with a text have an icon before the title. */
+    hasIcon(node: MindMapNode): boolean {
+        return Boolean(node.note || node.expanded || parseWikiLink(node.text));
+    }
+
+    private iconSpace(node: MindMapNode): number {
+        return this.hasIcon(node) ? ICON_SIZE + ICON_GAP : 0;
+    }
+
     /** Size of a node without its memo; the width fits the text as it is really drawn. */
     sizeOf(node: MindMapNode): NodeSize {
-        const iconSpace = parseWikiLink(node.text) ? LINK_ICON_SIZE + LINK_ICON_GAP : 0;
-        const width = Math.max(MIN_NODE_WIDTH, this.getTextWidth(node.text) + iconSpace + NODE_PADDING);
+        const width = Math.max(MIN_NODE_WIDTH, this.getTextWidth(node.text) + this.iconSpace(node) + NODE_PADDING);
         return { width, height: NODE_HEIGHT };
     }
 
     /** Where the title of a linked node ends, in a node of the given width. */
     linkTitleEnd(node: MindMapNode, width: number): number {
-        return (width + LINK_ICON_SIZE + LINK_ICON_GAP + this.getTextWidth(node.text)) / 2;
+        return (width + ICON_SIZE + ICON_GAP + this.getTextWidth(node.text)) / 2;
     }
 
     private getTextWidth(text: string): number {
         const visible = this.visibleText(text);
         let width = this.textWidths.get(visible);
         if (width === undefined) {
-            this.measureContext ??= this.createMeasureContext();
-            width = Math.ceil(this.measureContext?.measureText(visible).width ?? visible.length * 10);
+            width = this.measure(visible);
             this.textWidths.set(visible, width);
         }
         return width;
+    }
+
+    private measure(text: string): number {
+        this.measureContext ??= this.createMeasureContext();
+        return Math.ceil(this.measureContext?.measureText(text).width ?? text.length * 10);
+    }
+
+    /** Width of a node that shows a text as it is typed, neither shortened nor without its brackets. */
+    typedWidth(text: string): number {
+        return Math.max(MIN_NODE_WIDTH, this.measure(text) + NODE_PADDING);
     }
 
     private createMeasureContext(): CanvasRenderingContext2D | null {
@@ -128,20 +148,26 @@ export class MapPainter {
             attr: { rx: radius, ry: radius, width, height },
         });
         // Linked notes show an icon and their plain name instead of [[brackets]].
-        const iconSpace = parseWikiLink(node.text) ? LINK_ICON_SIZE + LINK_ICON_GAP : 0;
         const label = group.createSvg("text", {
             cls: "mindmap-node-text",
-            attr: { x: (width + iconSpace) / 2, y: 25, "text-anchor": "middle" },
+            attr: { x: (width + this.iconSpace(node)) / 2, y: 25, "text-anchor": "middle" },
         });
-        if (iconSpace > 0) {
-            const x = (width - this.getTextWidth(node.text) - iconSpace) / 2;
-            const y = (NODE_HEIGHT - LINK_ICON_SIZE) / 2;
-            group.createSvg("path", {
-                cls: "mindmap-node-link-icon",
-                attr: { d: LINK_ICON_PATH, transform: `translate(${x}, ${y}) scale(${LINK_ICON_SIZE / 24})` },
-            });
-        }
+        if (this.hasIcon(node)) this.drawIcon(group, node, width);
         label.textContent = this.visibleText(node.text);
         return rect;
+    }
+
+    /** The icon before the title: a page for linked notes, lines for memos. */
+    drawIcon(group: SVGGElement, node: MindMapNode, width: number): SVGPathElement {
+        const textStart = (width + this.iconSpace(node) - this.getTextWidth(node.text)) / 2;
+        const x = Math.max(ICON_MARGIN, textStart - ICON_GAP - ICON_SIZE);
+        const y = (NODE_HEIGHT - ICON_SIZE) / 2;
+        return group.createSvg("path", {
+            cls: "mindmap-node-icon",
+            attr: {
+                d: parseWikiLink(node.text) ? LINK_ICON_PATH : MEMO_ICON_PATH,
+                transform: `translate(${x}, ${y}) scale(${ICON_SIZE / 24})`,
+            },
+        });
     }
 }

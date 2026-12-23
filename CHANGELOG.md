@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-23
+
+### Added
+
+- `Esc` closes the memo or linked note of the selected node, also while you are writing in it.
+
+### Changed
+
+- One icon before the title now opens and closes the text of a node: a page for linked notes, lines for memos. It replaces the round button on the edge of the node.
+- The menu button for all memos shows whether it will open or close them.
+- While you name a node, the text field has the shape and text size of the node and grows with the text.
+
 ## [1.3.2] - 2026-12-23
 
 ### Changed

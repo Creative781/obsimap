@@ -250,8 +250,8 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     user-select: none;
 }
 
-/* Icon in front of linked notes */
-.mindmap-node-link-icon {
+/* Icon in front of linked notes and nodes with a memo */
+.mindmap-node-icon {
     fill: none;
     stroke: var(--text-accent);
     stroke-width: 2;
@@ -260,8 +260,8 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     pointer-events: none;
 }
 
-.is-selected ~ .mindmap-node-link-icon,
-.mindmap-ghost-node .mindmap-node-link-icon {
+.is-selected ~ .mindmap-node-icon,
+.mindmap-ghost-node .mindmap-node-icon {
     stroke: var(--text-on-accent);
 }
 
@@ -458,7 +458,7 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     fill: var(--text-normal);
 }
 
-.mindmap-drawing .mindmap-svg [data-color] > .mindmap-node-link-icon {
+.mindmap-drawing .mindmap-svg [data-color] > .mindmap-node-icon {
     stroke: var(--mindmap-color);
 }
 
@@ -470,7 +470,7 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     fill: #111111;
 }
 
-.mindmap-drawing .mindmap-svg [data-color] > .is-selected ~ .mindmap-node-link-icon {
+.mindmap-drawing .mindmap-svg [data-color] > .is-selected ~ .mindmap-node-icon {
     stroke: #111111;
 }
 
@@ -491,19 +491,24 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     cursor: pointer;
 }
 
-/* Edit Input Shell */
-.mindmap-edit-input {
+/* Title field, placed exactly over the node; its size follows the zoom of the map */
+.mind-map-view input.mindmap-edit-input,
+.mind-map-view input.mindmap-edit-input:hover,
+.mind-map-view input.mindmap-edit-input:focus {
     position: absolute;
     box-sizing: border-box;
-    padding: 8px 12px;
-    border-radius: 8px;
+    /* Obsidian's own fields have flatter corners */
+    --input-corner-shape: round;
     border: 2px solid var(--interactive-accent);
     background-color: var(--background-primary);
     color: var(--text-normal);
-    box-shadow: var(--shadow-l);
+    box-shadow: none;
     z-index: 20;
-    font-size: 16px;
+    font-family: inherit;
+    font-weight: 600;
+    text-align: center;
     outline: none;
+    transition: none;
     -webkit-appearance: none;
     appearance: none;
 }
@@ -531,44 +536,29 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     display: block;
 }
 
-/* Button that opens the memo of a node */
-.mindmap-memo-button {
+/* The icon before the title opens the text. Nodes without a text show it on hover only. */
+.mindmap-node-icon.is-hint {
     opacity: 0;
     transition: opacity 0.1s ease-in-out;
 }
 
-.mindmap-memo-button.is-shown,
-.is-mobile .is-selected ~ .mindmap-memo-button,
-[data-node-id]:hover > .mindmap-memo-button {
-    opacity: 1;
-}
-
-/* The title field covers the lower half of the button */
-.is-editing > .mindmap-memo-button {
-    display: none;
-}
-
-.mindmap-memo-circle {
-    fill: var(--background-primary);
-    stroke: var(--interactive-accent);
-    stroke-width: 1.25;
-}
-
-.mindmap-memo-icon {
-    fill: none;
-    stroke: var(--interactive-accent);
-    stroke-width: 3;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    pointer-events: none;
-}
-
-.mindmap-memo-button:hover > .mindmap-memo-icon {
-    stroke: var(--text-normal);
+.is-mobile .is-selected ~ .mindmap-node-icon.is-hint,
+[data-node-id]:hover > .mindmap-node-icon.is-hint {
+    opacity: 0.6;
 }
 
 .mindmap-memo-hit {
     cursor: pointer;
+}
+
+.mindmap-node-rect:not(.is-selected) ~ .mindmap-memo-hit:hover + .mindmap-node-icon {
+    stroke: var(--text-normal);
+    opacity: 1;
+}
+
+/* A tap must not hit an icon that is not visible yet */
+.is-mobile .mindmap-node-rect:not(.is-selected) ~ .mindmap-memo-hit.is-hint {
+    pointer-events: none;
 }
 
 /* Opens the linked note, right after the title of an opened node */

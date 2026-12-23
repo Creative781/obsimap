@@ -227,7 +227,8 @@ class TextBlock {
             }
             this.stopEditing();
             this.host.leaveMemo();
-            if (toggle) this.host.toggleMemo(this.nodeId);
+            // In the map, Escape also closes the node; the text is already saved.
+            this.host.toggleMemo(this.nodeId);
         });
     }
 

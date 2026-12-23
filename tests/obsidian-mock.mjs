@@ -57,7 +57,7 @@ export class TextComponent {}
 export class WorkspaceLeaf {}
 export class App {}
 export const Platform = { isMobile: false };
-export const setIcon = () => {};
+export const setIcon = (el, icon) => el.setAttribute("data-icon", icon);
 export const setTooltip = () => {};
 export const MarkdownRenderer = { async render(_app, markdown, el) { el.createEl("p", { text: markdown }); } };
 export const resolveSubpath = () => null;
