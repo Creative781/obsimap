@@ -180,7 +180,7 @@ export class MindMapSettingTab extends PluginSettingTab {
                     }),
                     toggle(
                         "Show hover preview",
-                        "Show the full node text when hovering over truncated nodes.",
+                        "Show the full node text when hovering over truncated nodes, or tapping them on a touch screen.",
                         "showHoverPreview"
                     ),
                 ],

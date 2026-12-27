@@ -7,11 +7,18 @@ import { createUniqueFile, errorMessage, joinPath, linkedNoteReader } from "./va
 /** The parts of OPML import and export that touch the vault or the operating system. */
 
 export function pickOpmlFile(onPick: (name: string, content: string) => void): void {
-    const input = createEl("input", { type: "file", attr: { accept: ".opml" } });
+    const input = createEl("input", { type: "file" });
+    // iOS does not know this file type and would not let any file be chosen.
+    if (!Platform.isMobile) input.accept = ".opml";
+    input.classList.add("mindmap-file-input");
     input.addEventListener("change", () => {
         const file = input.files?.[0];
+        input.remove();
         if (file) void file.text().then((content) => onPick(file.name, content));
     });
+    input.addEventListener("cancel", () => input.remove());
+    // iOS forgets the choice when the field is not part of the page.
+    activeDocument.body.appendChild(input);
     input.click();
 }
 

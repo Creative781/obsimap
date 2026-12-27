@@ -5,6 +5,27 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added: iPad and other touch screens
+
+- Two fingers zoom and move the map, also on opened memos and notes. Pinching on the trackpad of an iPad zooms as well.
+- The menu has buttons for undo and redo.
+- In the scrivenings view, hold a title for a moment to pick it up and move it. Holding it longer opens its menu.
+- Tapping a shortened title shows its full text.
+
+### Fixed: iPad and other touch screens
+
+- Moving the map sideways no longer opens the sidebars of Obsidian.
+- The map can be moved with a finger on an opened memo or note. Long texts still scroll.
+- Double taps open titles and linked notes reliably.
+- The on-screen keyboard no longer covers the memo that is being written, and the scrivenings view no longer jumps to the title when the keyboard opens.
+- The map no longer disappears, leaving an empty screen, when the keyboard opens while a memo or title is being written.
+- A tap on a memo puts the cursor where it was tapped. Fields that were just opened keep the focus.
+- Holding a finger on a memo to select text no longer opens the node menu.
+- Icons, fold buttons, and the menu have larger touch areas. Hover effects no longer stay behind after a tap.
+- OPML files can be chosen for import.
+
 ## [1.5.1] - 2026-12-23
 
 ### Fixed

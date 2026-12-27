@@ -1,7 +1,7 @@
 import { App, Menu, Notice, Platform, setIcon, setTooltip, TextFileView, TFile, WorkspaceLeaf } from "obsidian";
 import { NODE_COLORS, VIEW_TYPE_MIND_MAP, type MindMapData, type MindMapNode, type MindMapSettings } from "../shared/types";
 import { createEmptyMindMap, mindMapToJson, parseMindMapFile, parseMindMapJson, serializeMindMap } from "./format";
-import { mainKey, matchesHotkey } from "./hotkeys";
+import { mainKey, matchesHotkey, watchComposition } from "./hotkeys";
 import { BRANCH_GAP, layoutTree, mapBounds, NODE_HEIGHT, nodeBounds, SIBLING_DROP_GAP, type NodeSize } from "./layout";
 import { linkDisplayText, parseWikiLink, sanitizeFileName } from "./links";
 import type MindMapPlugin from "./main";
@@ -11,6 +11,7 @@ import { NoteSuggestModal, RenameModal } from "./modals";
 import { NodeText } from "./node-text";
 import { exportOpml, importOpml, pickOpmlFile } from "./opml-files";
 import { ScriveningsView, type ScriveningsHost } from "./scrivenings";
+import { DoubleTap, isTouch, Pinch, pressDistance, TAP_END_MS } from "./touch";
 import {
     createNodeId,
     demoteNodes,
@@ -66,6 +67,14 @@ interface NodeElements {
 const LONG_PRESS_MS = 500;
 const LONG_PRESS_MOVE_THRESHOLD = 10;
 const DRAG_THRESHOLD = 5;
+/** A finger that stays longer on a text before it moves is selecting words, not moving the map. */
+const PAN_START_MS = 400;
+/** How long the full text of a shortened title stays after a tap. */
+const TAP_TOOLTIP_MS = 3000;
+/** Smallest height of a memo above the on-screen keyboard. */
+const MIN_MEMO_HEIGHT = 160;
+/** Part of the map that the on-screen keyboard leaves free for sure. */
+const FREE_ABOVE_KEYBOARD = 0.4;
 const HISTORY_LIMIT = 50;
 /** Distance of the above/below line from the node, similar to the mark for dropping beside it. */
 const DROP_LINE_GAP = 6;
@@ -142,6 +151,10 @@ export class MindMapView extends TextFileView {
     private cancelPointerAction: (() => void) | null = null;
     private lastMenuOpenedAt = 0;
     private tooltipEl: HTMLElement | null = null;
+    private tooltipTimer = 0;
+    private readonly nodeTaps = new DoubleTap();
+    /** Until when mouse events that the browser derives from a finished touch are ignored. */
+    private ignoreTapUntil = 0;
     private detachWindowListeners: (() => void) | null = null;
 
     constructor(leaf: WorkspaceLeaf, private plugin: MindMapPlugin) {
@@ -335,6 +348,7 @@ export class MindMapView extends TextFileView {
 
         const svgContainer = container.createDiv({ cls: ["mindmap-svg-container", "mindmap-drawing"] });
         svgContainer.tabIndex = 0;
+        this.setSwipeProtection(svgContainer, true);
         this.svgContainerEl = svgContainer;
         this.buildToolbar(svgContainer);
 
@@ -360,6 +374,7 @@ export class MindMapView extends TextFileView {
 
         this.registerPointerEvents(svgContainer, svg);
         this.registerExternalDrop(svgContainer);
+        this.registerDomEvent(svgContainer, "scroll", () => this.scrollToPan());
 
         this.attachWindowListeners(this.containerEl.win);
         // Moving the tab to a popout window changes the window that receives key events.
@@ -397,8 +412,15 @@ export class MindMapView extends TextFileView {
             window.cancelAnimationFrame(resizeFrame);
             resizeFrame = window.requestAnimationFrame(() => {
                 this.syncViewportClip();
-                if (this.needsFraming) this.frameMap();
-                else this.ensureNodeInView(this.selectedNodeId);
+                if (this.needsFraming) {
+                    this.frameMap();
+                } else if (this.scrivenings) {
+                    if (Platform.isMobile) this.scrivenings.keepWritingVisible();
+                    else this.scrivenings.scrollTo(this.selectedNodeId, "nearest");
+                } else {
+                    this.fitWritingCard();
+                    this.ensureNodeInView(this.selectedNodeId);
+                }
             });
         });
         observer.observe(svgContainer);
@@ -471,6 +493,15 @@ export class MindMapView extends TextFileView {
             ["Export Markdown outline", "lucide-file-text", () => void this.exportOutline()],
             ["Export OPML", "lucide-list-tree", () => this.exportOpml()],
         ]);
+        if (!Platform.isMobile) return;
+        // Without a keyboard there is no other way to take something back.
+        const step = (run: () => void) => () => {
+            if (this.edit) this.commitEdit(false);
+            this.focusContainer();
+            run();
+        };
+        addButton(buttons, "lucide-undo-2", "Undo", step(() => this.undo()));
+        addButton(buttons, "lucide-redo-2", "Redo", step(() => this.redo()));
     }
 
     /** The menu can be dragged out of the way; every map uses the same place. */
@@ -481,7 +512,7 @@ export class MindMapView extends TextFileView {
             const pane = this.svgContainerEl?.getBoundingClientRect();
             if (e.button !== 0 || !pane) return;
             const start = toolbar.getBoundingClientRect();
-            const threshold = e.pointerType === "mouse" ? DRAG_THRESHOLD : LONG_PRESS_MOVE_THRESHOLD;
+            const threshold = isTouch(e) ? LONG_PRESS_MOVE_THRESHOLD : DRAG_THRESHOLD;
             this.trackPointer(e, {
                 move: (move) => {
                     const dx = move.clientX - e.clientX;
@@ -541,7 +572,9 @@ export class MindMapView extends TextFileView {
     /** Never pulls the focus away from another pane, a dialog, or a text that is being edited. */
     private focusIfActive(): void {
         if (this.edit || this.app.workspace.getActiveViewOfType(MindMapView) !== this) return;
-        if (this.containerEl.doc.querySelector(".modal-container")) return;
+        const { doc } = this.containerEl;
+        if (doc.querySelector(".modal-container")) return;
+        if (this.isTextField(doc.activeElement) && this.svgContainerEl?.contains(doc.activeElement)) return;
         this.focusContainer();
     }
 
@@ -880,6 +913,7 @@ export class MindMapView extends TextFileView {
             this.selectOnly(nodeId);
             this.updateSelectionStyles();
             this.memoStart = this.snapshot();
+            if (Platform.isMobile && !this.scrivenings) this.moveAboveKeyboard(nodeId);
         },
         writeMemo: (nodeId, text) => this.writeMemo(nodeId, text),
         leaveMemo: () => this.focusContainer(),
@@ -1024,6 +1058,7 @@ export class MindMapView extends TextFileView {
             if (this.selectedNodeId !== "root") this.scrivenings.scrollTo(this.selectedNodeId, "start");
         }
         container.classList.toggle("is-scrivenings", this.scrivenings !== null);
+        this.setSwipeProtection(container, this.scrivenings === null);
         if (this.scriveningsButton) {
             this.scriveningsButton.classList.toggle("is-active", this.scrivenings !== null);
             setTooltip(this.scriveningsButton, this.scrivenings ? "Back to map" : "Scrivenings view");
@@ -1049,8 +1084,47 @@ export class MindMapView extends TextFileView {
         if (!this.scrivenings) return;
         this.closeScrivenings();
         this.svgContainerEl?.classList.remove("is-scrivenings");
+        if (this.svgContainerEl) this.setSwipeProtection(this.svgContainerEl, true);
         this.scriveningsButton?.classList.remove("is-active");
         if (this.scriveningsButton) setTooltip(this.scriveningsButton, "Scrivenings view");
+    }
+
+    /** On phones and tablets Obsidian opens its sidebars with a swipe, unless an element asks it not to. */
+    private setSwipeProtection(container: HTMLElement, protect: boolean): void {
+        if (protect) container.setAttribute("data-ignore-swipe", "true");
+        else container.removeAttribute("data-ignore-swipe");
+    }
+
+    /** The on-screen keyboard leaves little room: the card that is being written in gets lower to fit above it. */
+    private fitWritingCard(): void {
+        const pane = this.svgContainerEl?.clientHeight ?? 0;
+        const room = Math.max(MIN_MEMO_HEIGHT, (pane - 2 * VIEW_PADDING) / this.zoom - NODE_HEIGHT);
+        for (const card of this.cards.values()) {
+            const isLow = Platform.isMobile && pane > 0 && card.isEditing && room < this.settings.memoMaxHeight;
+            const height = isLow ? `${Math.floor(room)}px` : "";
+            if (card.el.style.getPropertyValue("--mindmap-memo-height") === height) continue;
+            card.el.setCssProps({ "--mindmap-memo-height": height });
+            card.revealCursor();
+        }
+    }
+
+    /** Fingers scroll long texts, and move the map everywhere else. */
+    private markScrollableCards(): void {
+        for (const { el } of this.cards.values()) {
+            el.classList.toggle("is-scrollable", el.scrollHeight > el.clientHeight + 1);
+        }
+    }
+
+    /** Before the on-screen keyboard opens: a memo that it would cover moves to the top of the map. */
+    private moveAboveKeyboard(nodeId: string): void {
+        const pane = this.svgContainerEl?.getBoundingClientRect();
+        const node = this.nodeElements.get(nodeId)?.rect.getBoundingClientRect();
+        if (!pane || !node) return;
+        const top = node.top - pane.top;
+        const height = Math.max(node.height, (NODE_HEIGHT + MIN_MEMO_HEIGHT) * this.zoom);
+        if (top <= VIEW_PADDING || top + height <= pane.height * FREE_ABOVE_KEYBOARD) return;
+        this.panY += VIEW_PADDING - top;
+        this.updateTransform();
     }
 
     /** Creates, updates and removes cards so that they match the opened nodes. */
@@ -1095,6 +1169,8 @@ export class MindMapView extends TextFileView {
 
     /** Redraws after texts changed their height, without moving the selected node on screen. */
     private fitCards(): void {
+        this.fitWritingCard();
+        this.markScrollableCards();
         const fits = Array.from(this.cards).every(([id, card]) => {
             const drawn = Number(this.nodeElements.get(id)?.rect.getAttribute("height"));
             return drawn === NODE_HEIGHT + card.el.offsetHeight;
@@ -1305,7 +1381,7 @@ export class MindMapView extends TextFileView {
             type: "text",
             cls: "mindmap-edit-input",
             value: node.text,
-            attr: { autocomplete: "off", autocorrect: "off", autocapitalize: "off", spellcheck: "false" },
+            attr: { autocomplete: "off", autocorrect: "off", autocapitalize: "off", spellcheck: "false", enterkeyhint: "done" },
         });
         const session: EditSession = {
             nodeId: node.id,
@@ -1336,9 +1412,10 @@ export class MindMapView extends TextFileView {
             }
             this.commitEdit(false);
         });
+        const isComposing = watchComposition(input);
         input.addEventListener("keydown", (e) => {
             // While an IME composes (Korean, Japanese, …), Enter only finishes the current character.
-            if (e.isComposing || !["Enter", "Tab", "Escape"].includes(e.key)) return;
+            if (isComposing(e) || !["Enter", "Tab", "Escape"].includes(e.key)) return;
             e.preventDefault();
             e.stopPropagation();
             this.suppressHotkeysUntil = Date.now() + 150;
@@ -1534,65 +1611,71 @@ export class MindMapView extends TextFileView {
         this.registerDomEvent(container, "pointerdown", (e) => {
             const target = targetElement(e);
             const cardId = target?.closest(".mindmap-cards") ? this.nodeIdFromEvent(e) : null;
+            const touch = isTouch(e);
             if (cardId && !this.selectedNodeIds.has(cardId)) {
                 // Keys, such as Escape to close it, then belong to the text that is being read.
                 this.selectOnly(cardId);
                 this.updateSelectionStyles();
             }
+            if (cardId && touch && !target?.closest("textarea")) this.startCardPan(e);
             if (!target || !svg.contains(target)) return;
             if (e.button !== 0 && e.button !== 1) return;
+            // Before the map is redrawn, which may remove the touched element.
+            const nodeId = this.nodeIdFromEvent(e);
             // Commits a running edit through its blur event before the map changes.
             this.focusContainer();
             this.hideTooltip();
+            if (touch) this.capturePointer(container, e);
 
-            const nodeId = this.nodeIdFromEvent(e);
+            const isDoubleTap = touch && nodeId !== null && this.nodeTaps.isSecond(e, nodeId);
+            this.nodeTaps.reset();
             if (nodeId && e.button === 0) {
-                if (target.closest(".mindmap-memo-hit") && !(e.ctrlKey || e.metaKey || e.shiftKey)) {
+                if (isDoubleTap) {
+                    this.startNodePointer(e, nodeId, () => {
+                        if (touch) this.ignoreTapUntil = Date.now() + TAP_END_MS;
+                        this.openOrEdit(nodeId);
+                    });
+                } else if (target.closest(".mindmap-memo-hit") && !(e.ctrlKey || e.metaKey || e.shiftKey)) {
                     // On release, so that the node can also be dragged by its icon.
                     this.startNodePointer(e, nodeId, () => {
                         const node = findNodeById(this.root, nodeId);
                         const isBlank = !node?.note && !parseWikiLink(node?.text ?? "");
+                        if (touch) this.ignoreTapUntil = Date.now() + TAP_END_MS;
                         // Later, because the browser moves the focus after this event.
                         this.containerEl.win.setTimeout(() => this.toggleMemo(nodeId, isBlank), 0);
                     });
                 } else if (target.closest(".mindmap-open-hit")) {
                     e.preventDefault();
-                    this.trackPointer(e, {
-                        move: () => {},
-                        end: (up) => {
-                            if (up) void this.openLinkedNote(nodeId);
-                        },
-                    });
+                    this.onRelease(e, () => void this.openLinkedNote(nodeId));
                 } else if (target.closest(".mindmap-node-toggle-hit")) {
                     e.preventDefault();
-                    this.toggleCollapse([nodeId]);
+                    // Fingers may be about to zoom.
+                    if (touch) this.onRelease(e, () => this.toggleCollapse([nodeId]));
+                    else this.toggleCollapse([nodeId]);
                 } else {
                     this.startNodePointer(e, nodeId);
                 }
                 return;
             }
             setCursor("grabbing");
-            const startX = e.clientX - this.panX;
-            const startY = e.clientY - this.panY;
-            this.trackPointer(e, {
-                move: (move) => {
-                    this.panX = move.clientX - startX;
-                    this.panY = move.clientY - startY;
-                    this.updateTransform();
-                },
-                end: () => setCursor(null),
-            });
+            this.trackPointer(e, { move: this.panFrom(e), end: () => setCursor(null) });
         });
+        this.registerTouchGestures(container);
 
         this.registerDomEvent(container, "contextmenu", (e) => {
             const nodeId = this.nodeIdFromEvent(e);
             if (!nodeId || this.isTextField(targetElement(e))) return;
+            // Holding a finger on a text selects a word, and Obsidian also reports it as a right click.
+            const selection = Platform.isMobile ? container.win.getSelection() : null;
+            if (selection && !selection.isCollapsed && targetElement(e)?.closest(".mindmap-cards")) return;
             e.preventDefault();
+            this.cancelPointerAction?.();
             // Android sends this in addition to our own long press.
             if (Date.now() - this.lastMenuOpenedAt > 800) this.openNodeMenu(nodeId, e.clientX, e.clientY);
         });
 
         this.registerDomEvent(container, "dblclick", (e) => {
+            if (Date.now() < this.ignoreTapUntil) return;
             const nodeId = this.nodeIdFromEvent(e);
             if (!nodeId || targetElement(e)?.closest(".mindmap-node-toggle-hit, .mindmap-memo-hit, .mindmap-open-hit, .mindmap-cards, .mindmap-scrivenings")) return;
             this.openOrEdit(nodeId);
@@ -1620,7 +1703,155 @@ export class MindMapView extends TextFileView {
             const inCard = targetElement(e)?.closest(".mindmap-cards, .mindmap-scrivenings");
             this.updateTooltip(inCard ? null : this.nodeIdFromEvent(e), e.clientX, e.clientY);
         });
-        this.registerDomEvent(container, "pointerleave", () => this.hideTooltip());
+        this.registerDomEvent(container, "pointerleave", (e) => {
+            // Fingers leave with every tap.
+            if (!isTouch(e)) this.hideTooltip();
+        });
+    }
+
+    /** Two fingers zoom and move the map, also on opened texts; so does pinching on the trackpad of an iPad. */
+    private registerTouchGestures(container: HTMLElement): void {
+        const pinch = new Pinch();
+        let stopFollowing: (() => void) | null = null;
+        const follow = () => {
+            const win = container.win;
+            const onMove = (e: PointerEvent) => {
+                const step = pinch.move(e);
+                if (!step) return;
+                this.panX += step.dx;
+                this.panY += step.dy;
+                this.zoomAt(step.center.x, step.center.y, this.zoom * step.scale);
+            };
+            const onEnd = (e: PointerEvent) => {
+                if (!pinch.release(e)) return;
+                stopFollowing?.();
+                stopFollowing = null;
+            };
+            win.addEventListener("pointermove", onMove);
+            win.addEventListener("pointerup", onEnd);
+            win.addEventListener("pointercancel", onEnd);
+            return () => {
+                win.removeEventListener("pointermove", onMove);
+                win.removeEventListener("pointerup", onEnd);
+                win.removeEventListener("pointercancel", onEnd);
+            };
+        };
+        this.register(() => stopFollowing?.());
+
+        this.registerDomEvent(
+            container,
+            "pointerdown",
+            (e) => {
+                if (e.pointerType !== "touch" || this.scrivenings || this.isUnreadable) return;
+                if (!targetElement(e)?.closest(".mindmap-svg, .mindmap-cards")) return;
+                stopFollowing?.();
+                stopFollowing = follow();
+                if (!pinch.press(e)) return;
+                // From the second finger on this is no longer a tap or a drag of a node.
+                e.stopImmediatePropagation();
+                this.cancelPointerAction?.();
+                this.nodeTaps.reset();
+                this.capturePointer(container, e);
+            },
+            { capture: true }
+        );
+        this.registerDomEvent(
+            container,
+            "touchstart",
+            (e) => {
+                // Otherwise two fingers on a long text would scroll it.
+                if (!this.scrivenings && e.touches.length > 1 && e.cancelable) e.preventDefault();
+            },
+            { passive: false }
+        );
+        this.registerDomEvent(
+            container,
+            "touchend",
+            (e) => {
+                // The mouse events that follow a tap would take the focus away from a field that was just opened.
+                if (Date.now() < this.ignoreTapUntil && e.cancelable) e.preventDefault();
+            },
+            { passive: false }
+        );
+        this.registerDomEvent(
+            container,
+            "click",
+            (e) => {
+                // A text on which the map was moved must not open for writing.
+                if (Date.now() >= this.ignoreTapUntil || !targetElement(e)?.closest(".mindmap-cards")) return;
+                e.preventDefault();
+                e.stopPropagation();
+            },
+            { capture: true }
+        );
+
+        // Only WebKit has these events. Fingers on the screen are already handled above.
+        let startZoom = 1;
+        const onGesture = (e: Event) => {
+            if (this.scrivenings) return;
+            e.preventDefault();
+            if (pinch.isActive) return;
+            const { scale, clientX, clientY } = e as Event & { scale: number; clientX: number; clientY: number };
+            if (e.type === "gesturestart") startZoom = this.zoom;
+            else this.zoomAt(clientX, clientY, startZoom * scale);
+        };
+        for (const type of ["gesturestart", "gesturechange"]) {
+            container.addEventListener(type, onGesture);
+            this.register(() => container.removeEventListener(type, onGesture));
+        }
+    }
+
+    /** Keeps the events of a finger coming when the element it touched is redrawn. */
+    private capturePointer(container: HTMLElement, e: PointerEvent): void {
+        try {
+            container.setPointerCapture(e.pointerId);
+        } catch {
+            // The finger is already gone.
+        }
+    }
+
+    private panFrom(start: PointerEvent): (e: PointerEvent) => void {
+        const startX = start.clientX - this.panX;
+        const startY = start.clientY - this.panY;
+        return (e) => {
+            this.panX = e.clientX - startX;
+            this.panY = e.clientY - startY;
+            this.updateTransform();
+        };
+    }
+
+    /** Opened texts can cover most of the screen, so the map can also be moved on them. */
+    private startCardPan(start: PointerEvent): void {
+        const isScrollable = targetElement(start)?.closest(".mindmap-node-body")?.classList.contains("is-scrollable");
+        const pressedAt = Date.now();
+        let pan: ((e: PointerEvent) => void) | null = null;
+        let isOther = false;
+        this.trackPointer(start, {
+            move: (e) => {
+                if (!pan && !isOther && pressDistance(e, start) > LONG_PRESS_MOVE_THRESHOLD) {
+                    const isVertical = Math.abs(e.clientY - start.clientY) > Math.abs(e.clientX - start.clientX);
+                    isOther = Date.now() - pressedAt > PAN_START_MS || (Boolean(isScrollable) && isVertical);
+                    if (!isOther) pan = this.panFrom(e);
+                }
+                pan?.(e);
+            },
+            end: () => {
+                if (pan) this.ignoreTapUntil = Date.now() + TAP_END_MS;
+            },
+        });
+    }
+
+    /** Runs an action when the pointer is released where it was pressed. */
+    private onRelease(start: PointerEvent, action: () => void): void {
+        let moved = false;
+        this.trackPointer(start, {
+            move: (e) => {
+                if (pressDistance(e, start) > LONG_PRESS_MOVE_THRESHOLD) moved = true;
+            },
+            end: (up) => {
+                if (up && !moved) action();
+            },
+        });
     }
 
     /** Follows one pointer until it is released, cancelled by the system, or the view closes. */
@@ -1660,6 +1891,7 @@ export class MindMapView extends TextFileView {
     /** Press on a node: select it, then drag it or (touch) open its menu after a long press. */
     private startNodePointer(e: PointerEvent, nodeId: string, onClick?: () => void): void {
         const extend = e.ctrlKey || e.metaKey || e.shiftKey;
+        const touch = isTouch(e);
         // Pressing one of several selected nodes may start a drag of all of them; narrow down on release.
         const narrowOnRelease = !extend && this.selectedNodeIds.size > 1 && this.selectedNodeIds.has(nodeId);
         if (extend) {
@@ -1679,10 +1911,10 @@ export class MindMapView extends TextFileView {
 
         this.trackPointer(e, {
             move: (move) => {
-                const distance = Math.max(Math.abs(move.clientX - e.clientX), Math.abs(move.clientY - e.clientY));
+                const distance = pressDistance(move, e);
                 if (distance > LONG_PRESS_MOVE_THRESHOLD) window.clearTimeout(longPress);
                 if (nodeId === "root") return;
-                const threshold = e.pointerType === "mouse" ? DRAG_THRESHOLD : LONG_PRESS_MOVE_THRESHOLD;
+                const threshold = touch ? LONG_PRESS_MOVE_THRESHOLD : DRAG_THRESHOLD;
                 if (!ghost && distance > threshold) {
                     ghost = this.createGhost(nodeId);
                     this.svgContainerEl?.classList.add("is-dragging-node");
@@ -1703,14 +1935,19 @@ export class MindMapView extends TextFileView {
                     if (up && target) this.dropNodes(nodeId, target);
                 } else if (up && onClick) {
                     onClick();
-                } else if (up && narrowOnRelease) {
-                    this.selectOnly(nodeId);
-                    this.updateSelectionStyles();
+                } else if (up) {
+                    if (narrowOnRelease) {
+                        this.selectOnly(nodeId);
+                        this.updateSelectionStyles();
+                    }
+                    if (!touch || extend || pressDistance(up, e) > LONG_PRESS_MOVE_THRESHOLD) return;
+                    this.nodeTaps.add(up, nodeId);
+                    this.showTapTooltip(nodeId, up);
                 }
             },
         });
 
-        if (e.pointerType !== "mouse") {
+        if (touch) {
             longPress = window.setTimeout(() => {
                 if (ghost) return;
                 this.cancelPointerAction?.();
@@ -1882,6 +2119,20 @@ export class MindMapView extends TextFileView {
         this.positionEditor();
     }
 
+    /**
+     * Browsers scroll the pane to show the cursor, for example when the on-screen keyboard covers it, although
+     * it has no scroll bars. That would leave the drawing outside of the screen, so the map moves instead.
+     */
+    private scrollToPan(): void {
+        const pane = this.svgContainerEl;
+        if (!pane || (pane.scrollLeft === 0 && pane.scrollTop === 0)) return;
+        this.panX -= pane.scrollLeft;
+        this.panY -= pane.scrollTop;
+        pane.scrollLeft = 0;
+        pane.scrollTop = 0;
+        this.updateTransform();
+    }
+
     /** Zooms while keeping the point under the cursor in place. */
     private zoomAt(clientX: number, clientY: number, zoom: number): void {
         const point = this.clientToMap(clientX, clientY);
@@ -1915,6 +2166,7 @@ export class MindMapView extends TextFileView {
 
     /** Pan just enough so the node fits in the visible map pane. */
     private ensureNodeInView(nodeId: string): void {
+        this.scrollToPan();
         this.scrivenings?.scrollTo(nodeId, "nearest");
         const elements = this.nodeElements.get(nodeId);
         const pane = this.svgContainerEl?.getBoundingClientRect();
@@ -1976,7 +2228,7 @@ export class MindMapView extends TextFileView {
             // Invisible but larger, for easier clicking
             group.createSvg("circle", {
                 cls: "mindmap-node-toggle-hit",
-                attr: { cx, cy, r: 15, fill: "white", "fill-opacity": 0 },
+                attr: { cx, cy, r: Platform.isMobile ? 24 : 15, fill: "white", "fill-opacity": 0 },
             });
         }
         const rect = this.painter.drawNodeBox(group, node, size);
@@ -1991,16 +2243,20 @@ export class MindMapView extends TextFileView {
     /** Makes the icon before the title open and close the text. Nodes without a text show it only on hover. */
     private drawMemoButton(group: SVGGElement, node: MindMapNode, width: number): void {
         const icon = group.querySelector(".mindmap-node-icon") ?? this.painter.drawIcon(group, node, width);
-        const hint = this.painter.hasIcon(node) ? [] : ["is-hint"];
+        const hasIcon = this.painter.hasIcon(node);
+        // Fingers get the full height of the title and the free space before the icon.
+        const before = Platform.isMobile ? (hasIcon ? 18 : 10) : ICON_GAP;
+        const above = Platform.isMobile ? (NODE_HEIGHT - ICON_SIZE) / 2 : ICON_GAP;
+        const hint = hasIcon ? [] : ["is-hint"];
         icon.classList.add(...hint);
         group.classList.toggle("has-hint", hint.length > 0);
         const hit = group.createSvg("rect", {
             cls: ["mindmap-memo-hit", ...hint],
             attr: {
-                x: -ICON_GAP,
-                y: -ICON_GAP,
-                width: ICON_SIZE + 2 * ICON_GAP,
-                height: ICON_SIZE + 2 * ICON_GAP,
+                x: -before,
+                y: -above,
+                width: before + ICON_SIZE + ICON_GAP,
+                height: ICON_SIZE + 2 * above,
                 fill: "white",
                 "fill-opacity": 0,
                 "aria-label": node.expanded ? "Close memo" : "Open memo",
@@ -2022,9 +2278,10 @@ export class MindMapView extends TextFileView {
             cls: "mindmap-open-icon",
             attr: { d: OPEN_NOTE_PATH, transform: `scale(${ICON_SIZE / 24})` },
         });
+        const [around, above] = Platform.isMobile ? [12, (NODE_HEIGHT - ICON_SIZE) / 2] : [5, 5];
         button.createSvg("rect", {
             cls: "mindmap-open-hit",
-            attr: { x: -4, y: -4, width: ICON_SIZE + 10, height: ICON_SIZE + 10, fill: "white", "fill-opacity": 0, "aria-label": "Open note" },
+            attr: { x: 1 - around, y: 1 - above, width: ICON_SIZE + 2 * around, height: ICON_SIZE + 2 * above, fill: "white", "fill-opacity": 0, "aria-label": "Open note" },
         });
     }
 
@@ -2051,7 +2308,20 @@ export class MindMapView extends TextFileView {
         this.tooltipEl.setCssStyles({ left: `${clientX + 15}px`, top: `${clientY + 15}px` });
     }
 
+    /** Fingers cannot point at a node without touching it, so a tap shows what a shortened title leaves out. */
+    private showTapTooltip(nodeId: string, { clientX, clientY }: PointerEvent): void {
+        this.updateTooltip(nodeId, clientX, clientY);
+        const { tooltipEl } = this;
+        if (!tooltipEl) return;
+        const win = this.containerEl.win;
+        const x = Math.max(8, Math.min(clientX - tooltipEl.offsetWidth / 2, win.innerWidth - tooltipEl.offsetWidth - 8));
+        const y = Math.max(8, clientY - tooltipEl.offsetHeight - 32);
+        tooltipEl.setCssStyles({ left: `${x}px`, top: `${y}px` });
+        this.tooltipTimer = win.setTimeout(() => this.hideTooltip(), TAP_TOOLTIP_MS);
+    }
+
     private hideTooltip(): void {
+        this.containerEl.win.clearTimeout(this.tooltipTimer);
         this.tooltipEl?.remove();
         this.tooltipEl = null;
     }

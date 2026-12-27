@@ -1,7 +1,9 @@
-import { App, Component, MarkdownRenderer, resolveSubpath } from "obsidian";
+import { App, Component, MarkdownRenderer, Platform, resolveSubpath } from "obsidian";
 import type { MindMapNode } from "../shared/types";
+import { watchComposition } from "./hotkeys";
 import { parseWikiLink, type WikiLink } from "./links";
 import { stripFrontmatter } from "./markdown";
+import { isTouch, onDoublePress, revealCursor } from "./touch";
 
 /** The long text of a node: its own memo and the content of the note it links to. */
 
@@ -37,7 +39,9 @@ function ignoreSecondClick(win: Window, first: MouseEvent): () => void {
     const onEvent = (e: MouseEvent) => {
         if (e.type === "pointerdown") {
             const distance = Math.hypot(e.clientX - first.clientX, e.clientY - first.clientY);
-            ignoring = e.button === 0 && distance < 8 && e.timeStamp - first.timeStamp < 500;
+            // Fingers never hit exactly the same place twice.
+            const reach = isTouch(e) ? 24 : 8;
+            ignoring = e.button === 0 && distance < reach && e.timeStamp - first.timeStamp < 500;
         }
         if (!ignoring) {
             stop();
@@ -57,6 +61,9 @@ function ignoreSecondClick(win: Window, first: MouseEvent): () => void {
     return stop;
 }
 
+/** Time in which the end of the tap that opened a field may still take the focus away from it. */
+const FOCUS_GUARD_MS = 400;
+
 /** One piece of text: shown as rendered Markdown, and for memos editable after a click. */
 class TextBlock {
     readonly el: HTMLElement;
@@ -72,11 +79,12 @@ class TextBlock {
         this.el = parent.createDiv({ cls: ["mindmap-text-block", link ? "is-linked" : "is-memo"] });
         this.contentEl = this.el.createDiv({ cls: "mindmap-text-content" });
         if (link) {
-            this.el.addEventListener("dblclick", (e) => {
-                if ((e.target as Element).closest("a")) return;
+            onDoublePress(this.el, (e) => {
+                if ((e.target as Element).closest("a")) return false;
                 // The double click has selected a word.
                 this.el.win.getSelection()?.removeAllRanges();
                 host.openLinkedNote(nodeId);
+                return true;
             });
         }
         this.el.addEventListener("click", (e) => this.onClick(e));
@@ -166,13 +174,22 @@ class TextBlock {
         // Dragging over the text selects it for copying.
         if (selection && !selection.isCollapsed) return;
         if (target.tagName === "INPUT") e.preventDefault();
-        this.edit(this.sourceOffset(selection));
+        this.edit(this.sourceOffset(this.textPosition(e, selection)));
         this.acceptClicks = ignoreSecondClick(this.el.win, e);
     }
 
-    /** Position in the Markdown source for a click in the rendered text, as far as it can be found. */
-    private sourceOffset(selection: Selection | null): number | undefined {
-        const node = selection?.anchorNode;
+    /** Where the rendered text was clicked. A tap does not place a cursor there, so it has to be looked up. */
+    private textPosition(e: MouseEvent, selection: Selection | null): { node: Node | null; offset: number } {
+        if (Platform.isMobile) {
+            const doc = this.el.doc as unknown as { caretRangeFromPoint?: (x: number, y: number) => Range | null };
+            const range = doc.caretRangeFromPoint?.(e.clientX, e.clientY);
+            if (range) return { node: range.startContainer, offset: range.startOffset };
+        }
+        return { node: selection?.anchorNode ?? null, offset: selection?.anchorOffset ?? 0 };
+    }
+
+    /** Position in the Markdown source for a place in the rendered text, as far as it can be found. */
+    private sourceOffset({ node, offset }: { node: Node | null; offset: number }): number | undefined {
         const text = node?.textContent ?? "";
         if (!node || node.nodeType !== 3 || !text.trim() || !this.contentEl.contains(node)) return undefined;
         const before = this.el.doc.createRange();
@@ -185,7 +202,7 @@ class TextBlock {
             if (next < 0) break;
             index = next;
         }
-        return index < 0 ? undefined : index + (selection?.anchorOffset ?? 0);
+        return index < 0 ? undefined : index + offset;
     }
 
     edit(offset?: number): void {
@@ -205,17 +222,28 @@ class TextBlock {
         input.focus({ preventScroll: true });
         const caret = offset ?? input.value.length;
         input.setSelectionRange(caret, caret);
+        if (Platform.isMobile) this.revealCursor();
 
+        const openedAt = Date.now();
         input.addEventListener("input", () => {
             this.host.writeMemo(this.nodeId, input.value);
             this.fitInput();
+            if (Platform.isMobile) this.revealCursor();
         });
         input.addEventListener("blur", () => {
             // Switching to another app keeps the field active; carry on writing afterwards.
-            if (this.el.doc.activeElement !== input) this.stopEditing();
+            if (this.el.doc.activeElement === input) return;
+            if (Platform.isMobile && Date.now() - openedAt < FOCUS_GUARD_MS) {
+                this.el.win.requestAnimationFrame(() => {
+                    if (this.input === input) input.focus({ preventScroll: true });
+                });
+                return;
+            }
+            this.stopEditing();
         });
+        const isComposing = watchComposition(input);
         input.addEventListener("keydown", (e) => {
-            if (e.isComposing) return;
+            if (isComposing(e)) return;
             const toggle = this.host.isToggleKey(e);
             if (!toggle && e.key !== "Escape" && (e.key !== "Tab" || e.shiftKey)) return;
             e.preventDefault();
@@ -230,6 +258,13 @@ class TextBlock {
             // In the map, Escape also closes the node; the text is already saved.
             this.host.toggleMemo(this.nodeId);
         });
+    }
+
+    /** Returns false when nothing is being written here. */
+    revealCursor(): boolean {
+        if (!this.input) return false;
+        revealCursor(this.input, this.el.closest(".mindmap-scrivenings"));
+        return true;
     }
 
     private stopEditing(): void {
@@ -271,17 +306,23 @@ export class NodeText {
     constructor(parent: HTMLElement, private host: NodeTextHost, private nodeId: string) {
         this.el = parent.createDiv({ cls: "mindmap-node-body" });
         // The margin belongs to the text next to it.
-        this.el.addEventListener("dblclick", (e) => {
-            if (e.target !== this.el) return;
+        onDoublePress(this.el, (e) => {
+            if (e.target !== this.el) return false;
             const memo = this.blocks.get("memo");
             const isLinked = this.blocks.size > (memo ? 1 : 0);
             if (isLinked && (!memo || e.clientY < memo.el.getBoundingClientRect().top)) host.openLinkedNote(nodeId);
             else this.edit();
+            return true;
         });
     }
 
     get isEditing(): boolean {
         return Array.from(this.blocks.values()).some((block) => block.isEditing);
+    }
+
+    /** Keeps the cursor visible after the space for the text changed. False when nothing is being written. */
+    revealCursor(): boolean {
+        return Array.from(this.blocks.values()).some((block) => block.revealCursor());
     }
 
     update(node: MindMapNode): void {

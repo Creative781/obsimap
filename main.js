@@ -27,7 +27,7 @@ __export(main_exports, {
   default: () => MindMapPlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian9 = require("obsidian");
+var import_obsidian10 = require("obsidian");
 
 // src/shared/types.ts
 var VIEW_TYPE_MIND_MAP = "obsimap-view";
@@ -883,12 +883,17 @@ function errorMessage(error) {
 
 // src/core/opml-files.ts
 function pickOpmlFile(onPick) {
-  const input = createEl("input", { type: "file", attr: { accept: ".opml" } });
+  const input = createEl("input", { type: "file" });
+  if (!import_obsidian3.Platform.isMobile) input.accept = ".opml";
+  input.classList.add("mindmap-file-input");
   input.addEventListener("change", () => {
     var _a;
     const file = (_a = input.files) == null ? void 0 : _a[0];
+    input.remove();
     if (file) void file.text().then((content) => onPick(file.name, content));
   });
+  input.addEventListener("cancel", () => input.remove());
+  activeDocument.body.appendChild(input);
   input.click();
 }
 async function importOpml(app, settings, fileName, content) {
@@ -937,9 +942,10 @@ async function exportOpml(app, settings, root, sourcePath) {
 }
 
 // src/core/settings-tab.ts
-var import_obsidian5 = require("obsidian");
+var import_obsidian6 = require("obsidian");
 
 // src/core/hotkeys.ts
+var import_obsidian4 = require("obsidian");
 function mainKey(e) {
   if (e.key === " ") return "Space";
   if (e.key.length === 1 && e.key.charCodeAt(0) > 127) {
@@ -947,6 +953,11 @@ function mainKey(e) {
     if (letter) return letter[1];
   }
   return e.key.length === 1 ? e.key.toUpperCase() : e.key;
+}
+function watchComposition(input) {
+  let endedAt = 0;
+  input.addEventListener("compositionend", () => endedAt = Date.now());
+  return (e) => e.isComposing || import_obsidian4.Platform.isMobile && Date.now() - endedAt < 30;
 }
 function modifiersOf(e) {
   const modifiers = [];
@@ -968,8 +979,8 @@ function matchesHotkey(e, hotkey) {
 }
 
 // src/core/modals.ts
-var import_obsidian4 = require("obsidian");
-var FolderSuggestModal = class extends import_obsidian4.FuzzySuggestModal {
+var import_obsidian5 = require("obsidian");
+var FolderSuggestModal = class extends import_obsidian5.FuzzySuggestModal {
   constructor(app, onSelect) {
     super(app);
     this.onSelect = onSelect;
@@ -985,7 +996,7 @@ var FolderSuggestModal = class extends import_obsidian4.FuzzySuggestModal {
     this.onSelect(item);
   }
 };
-var NoteSuggestModal = class extends import_obsidian4.FuzzySuggestModal {
+var NoteSuggestModal = class extends import_obsidian5.FuzzySuggestModal {
   constructor(app, onSelect) {
     super(app);
     this.onSelect = onSelect;
@@ -1001,7 +1012,7 @@ var NoteSuggestModal = class extends import_obsidian4.FuzzySuggestModal {
     this.onSelect(file);
   }
 };
-var RenameModal = class extends import_obsidian4.Modal {
+var RenameModal = class extends import_obsidian5.Modal {
   constructor(app, newName, onRename) {
     super(app);
     this.newName = newName;
@@ -1009,8 +1020,8 @@ var RenameModal = class extends import_obsidian4.Modal {
   }
   onOpen() {
     const { contentEl } = this;
-    new import_obsidian4.Setting(contentEl).setName("Rename mind map").setHeading();
-    new import_obsidian4.Setting(contentEl).setName("New name").addText((text) => {
+    new import_obsidian5.Setting(contentEl).setName("Rename mind map").setHeading();
+    new import_obsidian5.Setting(contentEl).setName("New name").addText((text) => {
       text.setValue(this.newName).onChange((value) => this.newName = value);
       text.inputEl.addEventListener("keydown", (e) => {
         if (e.key !== "Enter" || e.isComposing) return;
@@ -1018,7 +1029,7 @@ var RenameModal = class extends import_obsidian4.Modal {
         this.submit();
       });
     });
-    new import_obsidian4.Setting(contentEl).addButton(
+    new import_obsidian5.Setting(contentEl).addButton(
       (btn) => btn.setButtonText("Rename").setCta().onClick(() => this.submit())
     );
   }
@@ -1056,7 +1067,7 @@ var LINKS = [
   ["YouTube channel", "https://www.youtube.com/@creative781"],
   ["Blog", "https://creative781.cafe24.com/"]
 ];
-var MindMapSettingTab = class extends import_obsidian5.PluginSettingTab {
+var MindMapSettingTab = class extends import_obsidian6.PluginSettingTab {
   constructor(app, mindMapPlugin) {
     super(app, mindMapPlugin);
     this.mindMapPlugin = mindMapPlugin;
@@ -1071,9 +1082,9 @@ var MindMapSettingTab = class extends import_obsidian5.PluginSettingTab {
   display() {
     this.containerEl.empty();
     for (const group of this.buildGroups()) {
-      new import_obsidian5.Setting(this.containerEl).setName(group.heading).setHeading();
+      new import_obsidian6.Setting(this.containerEl).setName(group.heading).setHeading();
       for (const item of group.items) {
-        const setting = new import_obsidian5.Setting(this.containerEl).setName(item.name);
+        const setting = new import_obsidian6.Setting(this.containerEl).setName(item.name);
         if (item.desc) setting.setDesc(item.desc);
         item.render(setting);
       }
@@ -1162,7 +1173,7 @@ var MindMapSettingTab = class extends import_obsidian5.PluginSettingTab {
           }),
           toggle(
             "Show hover preview",
-            "Show the full node text when hovering over truncated nodes.",
+            "Show the full node text when hovering over truncated nodes, or tapping them on a touch screen.",
             "showHoverPreview"
           )
         ]
@@ -1273,10 +1284,129 @@ var MindMapSettingTab = class extends import_obsidian5.PluginSettingTab {
 };
 
 // src/core/view.ts
-var import_obsidian8 = require("obsidian");
+var import_obsidian9 = require("obsidian");
 
 // src/core/node-text.ts
-var import_obsidian6 = require("obsidian");
+var import_obsidian7 = require("obsidian");
+
+// src/core/touch.ts
+var DOUBLE_TAP_MS = 350;
+var DOUBLE_TAP_DISTANCE = 30;
+var TAP_END_MS = 100;
+var AFTER_TAP_MS = 700;
+function isTouch(e) {
+  const { pointerType } = e;
+  return pointerType === "touch" || pointerType === "pen";
+}
+function pressDistance(a, b) {
+  return Math.max(Math.abs(a.clientX - b.clientX), Math.abs(a.clientY - b.clientY));
+}
+var DoubleTap = class {
+  constructor() {
+    this.last = null;
+  }
+  /** Remembers a finished tap. */
+  add(e, key = "") {
+    this.last = { key, time: Date.now(), x: e.clientX, y: e.clientY };
+  }
+  reset() {
+    this.last = null;
+  }
+  /** Whether a press or release follows the remembered tap closely enough. */
+  isSecond(e, key = "") {
+    const { last } = this;
+    if (!last || last.key !== key || Date.now() - last.time > DOUBLE_TAP_MS) return false;
+    return Math.hypot(e.clientX - last.x, e.clientY - last.y) < DOUBLE_TAP_DISTANCE;
+  }
+};
+function onDoublePress(el, run) {
+  const taps = new DoubleTap();
+  let handledAt = 0;
+  el.addEventListener("pointerup", (e) => {
+    if (!isTouch(e)) return;
+    if (!taps.isSecond(e)) {
+      taps.add(e);
+      return;
+    }
+    taps.reset();
+    if (run(e)) handledAt = Date.now();
+  });
+  el.addEventListener("touchend", (e) => {
+    if (Date.now() - handledAt < TAP_END_MS && e.cancelable) e.preventDefault();
+  });
+  el.addEventListener("dblclick", (e) => {
+    if (Date.now() - handledAt > AFTER_TAP_MS) run(e);
+  });
+}
+var Pinch = class {
+  constructor() {
+    this.fingers = /* @__PURE__ */ new Map();
+    this.active = false;
+  }
+  get isActive() {
+    return this.active;
+  }
+  /** Returns true from the second finger on. */
+  press(e) {
+    if (e.isPrimary) this.clear();
+    if (this.fingers.size < 2) this.fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this.fingers.size === 2) this.active = true;
+    return this.active;
+  }
+  move(e) {
+    if (!this.fingers.has(e.pointerId)) return null;
+    const before = this.measure();
+    this.fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (!this.active) return null;
+    const after = this.measure();
+    return {
+      center: after.center,
+      dx: after.center.x - before.center.x,
+      dy: after.center.y - before.center.y,
+      scale: before.spread > 0 && after.spread > 0 ? after.spread / before.spread : 1
+    };
+  }
+  /** The finger that stays after a pinch keeps moving the map. Returns true when none is left. */
+  release(e) {
+    this.fingers.delete(e.pointerId);
+    if (this.fingers.size === 0) this.active = false;
+    return this.fingers.size === 0;
+  }
+  clear() {
+    this.fingers.clear();
+    this.active = false;
+  }
+  measure() {
+    const [a, b = a] = Array.from(this.fingers.values());
+    return { center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, spread: Math.hypot(a.x - b.x, a.y - b.y) };
+  }
+};
+function cursorBottom(input) {
+  const copy = input.cloneNode();
+  copy.value = input.value.slice(0, input.selectionEnd);
+  copy.style.removeProperty("height");
+  copy.classList.add("mindmap-cursor-probe");
+  input.after(copy);
+  const bottom = copy.scrollHeight;
+  copy.remove();
+  return bottom;
+}
+var CURSOR_LINE = 28;
+var CURSOR_MARGIN = 24;
+function revealCursor(input, scroller) {
+  const bottom = cursorBottom(input);
+  if (bottom > input.scrollTop + input.clientHeight) input.scrollTop = bottom - input.clientHeight;
+  else if (bottom - CURSOR_LINE < input.scrollTop) input.scrollTop = Math.max(0, bottom - CURSOR_LINE);
+  if (!scroller) return;
+  const pane = scroller.getBoundingClientRect();
+  const y = input.getBoundingClientRect().top + bottom - input.scrollTop;
+  const below = y + CURSOR_MARGIN - pane.bottom;
+  const above = pane.top + CURSOR_MARGIN - (y - CURSOR_LINE);
+  if (below > 0) scroller.scrollTop += below;
+  else if (above > 0) scroller.scrollTop -= above;
+}
+
+// src/core/node-text.ts
 function fitHeight(input) {
   input.style.removeProperty("height");
   input.setCssProps({ height: `${input.scrollHeight}px` });
@@ -1286,7 +1416,8 @@ function ignoreSecondClick(win, first) {
   const onEvent = (e) => {
     if (e.type === "pointerdown") {
       const distance = Math.hypot(e.clientX - first.clientX, e.clientY - first.clientY);
-      ignoring = e.button === 0 && distance < 8 && e.timeStamp - first.timeStamp < 500;
+      const reach = isTouch(e) ? 24 : 8;
+      ignoring = e.button === 0 && distance < reach && e.timeStamp - first.timeStamp < 500;
     }
     if (!ignoring) {
       stop();
@@ -1305,6 +1436,7 @@ function ignoreSecondClick(win, first) {
   for (const type of types) win.addEventListener(type, onEvent, true);
   return stop;
 }
+var FOCUS_GUARD_MS = 400;
 var TextBlock = class {
   constructor(parent, host, nodeId, link) {
     this.host = host;
@@ -1319,11 +1451,12 @@ var TextBlock = class {
     this.el = parent.createDiv({ cls: ["mindmap-text-block", link ? "is-linked" : "is-memo"] });
     this.contentEl = this.el.createDiv({ cls: "mindmap-text-content" });
     if (link) {
-      this.el.addEventListener("dblclick", (e) => {
+      onDoublePress(this.el, (e) => {
         var _a;
-        if (e.target.closest("a")) return;
+        if (e.target.closest("a")) return false;
         (_a = this.el.win.getSelection()) == null ? void 0 : _a.removeAllRanges();
         host.openLinkedNote(nodeId);
+        return true;
       });
     }
     this.el.addEventListener("click", (e) => this.onClick(e));
@@ -1359,7 +1492,7 @@ var TextBlock = class {
     if (file.extension !== "md") return { text: `![[${file.path}]]`, sourcePath };
     const content = await vault.cachedRead(file);
     const cache = this.link.subpath ? metadataCache.getFileCache(file) : null;
-    const section = cache ? (0, import_obsidian6.resolveSubpath)(cache, this.link.subpath) : null;
+    const section = cache ? (0, import_obsidian7.resolveSubpath)(cache, this.link.subpath) : null;
     const text = section ? content.slice(section.start.offset, (_a = section.end) == null ? void 0 : _a.offset) : stripFrontmatter(content);
     return { text, sourcePath: file.path, message: "This note is empty." };
   }
@@ -1374,10 +1507,10 @@ var TextBlock = class {
 ${text || message}`;
     if (this.shown === key) return;
     const target = createDiv({ cls: ["mindmap-text-content", "markdown-rendered"] });
-    const component = new import_obsidian6.Component();
+    const component = new import_obsidian7.Component();
     component.load();
     if (text.trim()) {
-      await import_obsidian6.MarkdownRenderer.render(this.host.app, text, target, sourcePath, component);
+      await import_obsidian7.MarkdownRenderer.render(this.host.app, text, target, sourcePath, component);
     } else {
       target.classList.add("is-empty");
       target.textContent = message != null ? message : "";
@@ -1407,13 +1540,22 @@ ${text || message}`;
     const selection = this.el.win.getSelection();
     if (selection && !selection.isCollapsed) return;
     if (target.tagName === "INPUT") e.preventDefault();
-    this.edit(this.sourceOffset(selection));
+    this.edit(this.sourceOffset(this.textPosition(e, selection)));
     this.acceptClicks = ignoreSecondClick(this.el.win, e);
   }
-  /** Position in the Markdown source for a click in the rendered text, as far as it can be found. */
-  sourceOffset(selection) {
-    var _a, _b;
-    const node = selection == null ? void 0 : selection.anchorNode;
+  /** Where the rendered text was clicked. A tap does not place a cursor there, so it has to be looked up. */
+  textPosition(e, selection) {
+    var _a, _b, _c;
+    if (import_obsidian7.Platform.isMobile) {
+      const doc = this.el.doc;
+      const range = (_a = doc.caretRangeFromPoint) == null ? void 0 : _a.call(doc, e.clientX, e.clientY);
+      if (range) return { node: range.startContainer, offset: range.startOffset };
+    }
+    return { node: (_b = selection == null ? void 0 : selection.anchorNode) != null ? _b : null, offset: (_c = selection == null ? void 0 : selection.anchorOffset) != null ? _c : 0 };
+  }
+  /** Position in the Markdown source for a place in the rendered text, as far as it can be found. */
+  sourceOffset({ node, offset }) {
+    var _a;
     const text = (_a = node == null ? void 0 : node.textContent) != null ? _a : "";
     if (!node || node.nodeType !== 3 || !text.trim() || !this.contentEl.contains(node)) return void 0;
     const before = this.el.doc.createRange();
@@ -1425,7 +1567,7 @@ ${text || message}`;
       if (next < 0) break;
       index = next;
     }
-    return index < 0 ? void 0 : index + ((_b = selection == null ? void 0 : selection.anchorOffset) != null ? _b : 0);
+    return index < 0 ? void 0 : index + offset;
   }
   edit(offset) {
     if (this.link || this.destroyed) return;
@@ -1444,15 +1586,26 @@ ${text || message}`;
     input.focus({ preventScroll: true });
     const caret = offset != null ? offset : input.value.length;
     input.setSelectionRange(caret, caret);
+    if (import_obsidian7.Platform.isMobile) this.revealCursor();
+    const openedAt = Date.now();
     input.addEventListener("input", () => {
       this.host.writeMemo(this.nodeId, input.value);
       this.fitInput();
+      if (import_obsidian7.Platform.isMobile) this.revealCursor();
     });
     input.addEventListener("blur", () => {
-      if (this.el.doc.activeElement !== input) this.stopEditing();
+      if (this.el.doc.activeElement === input) return;
+      if (import_obsidian7.Platform.isMobile && Date.now() - openedAt < FOCUS_GUARD_MS) {
+        this.el.win.requestAnimationFrame(() => {
+          if (this.input === input) input.focus({ preventScroll: true });
+        });
+        return;
+      }
+      this.stopEditing();
     });
+    const isComposing = watchComposition(input);
     input.addEventListener("keydown", (e) => {
-      if (e.isComposing) return;
+      if (isComposing(e)) return;
       const toggle = this.host.isToggleKey(e);
       if (!toggle && e.key !== "Escape" && (e.key !== "Tab" || e.shiftKey)) return;
       e.preventDefault();
@@ -1466,6 +1619,12 @@ ${text || message}`;
       this.host.leaveMemo();
       this.host.toggleMemo(this.nodeId);
     });
+  }
+  /** Returns false when nothing is being written here. */
+  revealCursor() {
+    if (!this.input) return false;
+    revealCursor(this.input, this.el.closest(".mindmap-scrivenings"));
+    return true;
   }
   stopEditing() {
     var _a;
@@ -1504,16 +1663,21 @@ var NodeText = class {
     this.nodeId = nodeId;
     this.blocks = /* @__PURE__ */ new Map();
     this.el = parent.createDiv({ cls: "mindmap-node-body" });
-    this.el.addEventListener("dblclick", (e) => {
-      if (e.target !== this.el) return;
+    onDoublePress(this.el, (e) => {
+      if (e.target !== this.el) return false;
       const memo = this.blocks.get("memo");
       const isLinked = this.blocks.size > (memo ? 1 : 0);
       if (isLinked && (!memo || e.clientY < memo.el.getBoundingClientRect().top)) host.openLinkedNote(nodeId);
       else this.edit();
+      return true;
     });
   }
   get isEditing() {
     return Array.from(this.blocks.values()).some((block) => block.isEditing);
+  }
+  /** Keeps the cursor visible after the space for the text changed. False when nothing is being written. */
+  revealCursor() {
+    return Array.from(this.blocks.values()).some((block) => block.revealCursor());
   }
   update(node) {
     var _a;
@@ -1556,8 +1720,10 @@ var NodeText = class {
 };
 
 // src/core/scrivenings.ts
-var import_obsidian7 = require("obsidian");
+var import_obsidian8 = require("obsidian");
 var DRAG_THRESHOLD = 5;
+var PICK_UP_MS = 350;
+var TAP_THRESHOLD = 10;
 var SCROLL_EDGE = 48;
 var Section = class {
   constructor(parent, host, nodeId, onDrag) {
@@ -1565,16 +1731,25 @@ var Section = class {
     this.nodeId = nodeId;
     this.input = null;
     this.isLinked = null;
+    this.isPickedUp = false;
     this.el = parent.createDiv({ cls: "mindmap-section" });
     if (nodeId !== "root") this.el.createDiv({ cls: "mindmap-edge" });
     this.headEl = this.el.createDiv({ cls: "mindmap-section-head" });
     this.titleEl = this.headEl.createDiv({ cls: "mindmap-section-title", attr: { "data-node-id": nodeId } });
     this.titleEl.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      host.selectNode(nodeId, e.ctrlKey || e.metaKey || e.shiftKey);
-      onDrag(e);
+      if (e.button === 0) onDrag(e);
     });
-    this.titleEl.addEventListener("dblclick", () => host.openNode(nodeId));
+    this.titleEl.addEventListener(
+      "touchmove",
+      (e) => {
+        if (this.isPickedUp && e.cancelable) e.preventDefault();
+      },
+      { passive: false }
+    );
+    onDoublePress(this.titleEl, () => {
+      host.openNode(nodeId);
+      return true;
+    });
     this.buttonEl = this.headEl.createDiv({ cls: "mindmap-section-button" });
     this.buttonEl.addEventListener("click", () => {
       if (this.isLinked) host.openLinkedNote(nodeId);
@@ -1589,24 +1764,31 @@ var Section = class {
     const isLinked = parseWikiLink(node.text) !== null;
     if (isLinked !== this.isLinked) {
       this.isLinked = isLinked;
-      (0, import_obsidian7.setIcon)(this.buttonEl, isLinked ? "lucide-external-link" : "lucide-align-left");
-      (0, import_obsidian7.setTooltip)(this.buttonEl, isLinked ? "Open note" : "Write");
+      (0, import_obsidian8.setIcon)(this.buttonEl, isLinked ? "lucide-external-link" : "lucide-align-left");
+      (0, import_obsidian8.setTooltip)(this.buttonEl, isLinked ? "Open note" : "Write");
     }
     this.titleEl.setAttribute("role", "heading");
     this.titleEl.setAttribute("aria-level", String(level));
     this.titleEl.textContent = linkDisplayText(node.text) || "Untitled";
     if (isLinked) {
       const icon = createSpan({ cls: "mindmap-section-link-icon" });
-      (0, import_obsidian7.setIcon)(icon, "lucide-file-text");
+      (0, import_obsidian8.setIcon)(icon, "lucide-file-text");
       this.titleEl.prepend(icon);
     }
     if (node.color) this.headEl.setAttribute("data-color", node.color);
     else this.headEl.removeAttribute("data-color");
     this.text.update(node);
   }
+  get isEditingTitle() {
+    return this.input !== null;
+  }
+  setPickedUp(pickedUp) {
+    this.isPickedUp = pickedUp;
+    this.headEl.classList.toggle("is-picked-up", pickedUp);
+  }
   editTitle() {
     if (this.input) return;
-    const input = createEl("textarea", { cls: "mindmap-section-input", attr: { rows: 1 } });
+    const input = createEl("textarea", { cls: "mindmap-section-input", attr: { rows: 1, enterkeyhint: "done" } });
     input.value = this.host.getTitle(this.nodeId);
     this.input = input;
     this.headEl.classList.add("is-editing");
@@ -1618,8 +1800,9 @@ var Section = class {
     input.addEventListener("blur", () => {
       if (this.el.doc.activeElement !== input) this.finishTitle(true);
     });
+    const isComposing = watchComposition(input);
     input.addEventListener("keydown", (e) => {
-      if (e.isComposing || !["Enter", "Tab", "Escape"].includes(e.key)) return;
+      if (isComposing(e) || !["Enter", "Tab", "Escape"].includes(e.key)) return;
       e.preventDefault();
       e.stopPropagation();
       this.finishTitle(e.key !== "Escape");
@@ -1733,6 +1916,13 @@ var ScriveningsView = class {
     var _a;
     (_a = this.sections.get(nodeId)) == null ? void 0 : _a.headEl.scrollIntoView({ block });
   }
+  /** After the on-screen keyboard has opened or closed: only what is being written has to stay visible. */
+  keepWritingVisible() {
+    for (const { text, headEl, isEditingTitle } of this.sections.values()) {
+      if (isEditingTitle) headEl.scrollIntoView({ block: "nearest" });
+      if (isEditingTitle || text.revealCursor()) return;
+    }
+  }
   editTitle(nodeId) {
     var _a;
     (_a = this.sections.get(nodeId)) == null ? void 0 : _a.editTitle();
@@ -1744,25 +1934,52 @@ var ScriveningsView = class {
   // ---------------------------------------------------------------- moving nodes
   startDrag(start, nodeId) {
     var _a;
-    if (start.pointerType === "touch" || nodeId === "root" || start.ctrlKey || start.metaKey || start.shiftKey) return;
+    const extend = start.ctrlKey || start.metaKey || start.shiftKey;
+    const touch = isTouch(start);
+    const section = this.sections.get(nodeId);
+    const canMove = nodeId !== "root" && !extend;
+    if (!touch) {
+      this.host.selectNode(nodeId, extend);
+      if (!canMove) return;
+    }
+    let state = touch ? "waiting" : "ready";
+    const win = this.el.win;
+    const pickUp = touch && canMove ? win.setTimeout(() => {
+      state = "ready";
+      this.host.selectNode(nodeId, false);
+      section == null ? void 0 : section.setPickedUp(true);
+    }, PICK_UP_MS) : 0;
     const column = (_a = this.order.find(({ id }) => id === nodeId)) == null ? void 0 : _a.column;
     let label = null;
     let drop = null;
     this.host.trackPointer(start, {
       move: (e) => {
-        const distance = Math.max(Math.abs(e.clientX - start.clientX), Math.abs(e.clientY - start.clientY));
+        const distance = pressDistance(e, start);
+        if (state !== "ready") {
+          if (distance > TAP_THRESHOLD) {
+            state = "scrolling";
+            win.clearTimeout(pickUp);
+          }
+          return;
+        }
         if (!label) {
           if (distance <= DRAG_THRESHOLD) return;
           label = this.el.createDiv({ cls: "mindmap-drag-label", text: linkDisplayText(this.host.getTitle(nodeId)) });
         }
-        label.setCssProps({ left: `${e.clientX + 12}px`, top: `${e.clientY + 8}px` });
         const pane = this.el.getBoundingClientRect();
         if (e.clientY < pane.top + SCROLL_EDGE) this.el.scrollTop -= 14;
         else if (e.clientY > pane.bottom - SCROLL_EDGE) this.el.scrollTop += 14;
+        label.setCssProps({
+          left: `${e.clientX - pane.left + 12}px`,
+          top: `${e.clientY - pane.top + this.el.scrollTop + 8}px`
+        });
         drop = this.findDrop(e.clientX, e.clientY, this.host.nodesToDrag(nodeId), column);
         this.showDrop(drop);
       },
       end: (e) => {
+        win.clearTimeout(pickUp);
+        section == null ? void 0 : section.setPickedUp(false);
+        if (e && state === "waiting") this.host.selectNode(nodeId, extend);
         label == null ? void 0 : label.remove();
         this.showDrop(null);
         if (label && e && drop) this.host.dropNodes(nodeId, drop);
@@ -1831,6 +2048,10 @@ var ScriveningsView = class {
 var LONG_PRESS_MS = 500;
 var LONG_PRESS_MOVE_THRESHOLD = 10;
 var DRAG_THRESHOLD2 = 5;
+var PAN_START_MS = 400;
+var TAP_TOOLTIP_MS = 3e3;
+var MIN_MEMO_HEIGHT = 160;
+var FREE_ABOVE_KEYBOARD = 0.4;
 var HISTORY_LIMIT = 50;
 var DROP_LINE_GAP = 6;
 var VIEW_PADDING = 24;
@@ -1842,7 +2063,7 @@ function targetElement(e) {
   const node = e.target;
   return node && node.nodeType === 1 ? node : null;
 }
-var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
+var MindMapView = class _MindMapView extends import_obsidian9.TextFileView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
@@ -1894,6 +2115,10 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     this.cancelPointerAction = null;
     this.lastMenuOpenedAt = 0;
     this.tooltipEl = null;
+    this.tooltipTimer = 0;
+    this.nodeTaps = new DoubleTap();
+    /** Until when mouse events that the browser derives from a finished touch are ignored. */
+    this.ignoreTapUntil = 0;
     this.detachWindowListeners = null;
     // ---------------------------------------------------------------- memos and scrivenings
     this.textHost = {
@@ -1907,6 +2132,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
         this.selectOnly(nodeId);
         this.updateSelectionStyles();
         this.memoStart = this.snapshot();
+        if (import_obsidian9.Platform.isMobile && !this.scrivenings) this.moveAboveKeyboard(nodeId);
       },
       writeMemo: (nodeId, text) => this.writeMemo(nodeId, text),
       leaveMemo: () => this.focusContainer(),
@@ -2086,7 +2312,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     const current = this.snapshot();
     if (!this.restore(entry)) return;
     to.push(current);
-    new import_obsidian8.Notice(label);
+    new import_obsidian9.Notice(label);
   }
   undo() {
     this.stepHistory(this.undoStack, this.redoStack, "Undo");
@@ -2102,6 +2328,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     container.classList.add("mind-map-view");
     const svgContainer = container.createDiv({ cls: ["mindmap-svg-container", "mindmap-drawing"] });
     svgContainer.tabIndex = 0;
+    this.setSwipeProtection(svgContainer, true);
     this.svgContainerEl = svgContainer;
     this.buildToolbar(svgContainer);
     this.unreadableEl = svgContainer.createDiv({ cls: "mindmap-unreadable" });
@@ -2121,6 +2348,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     this.cardLayerEl = svgContainer.createDiv({ cls: "mindmap-cards" });
     this.registerPointerEvents(svgContainer, svg);
     this.registerExternalDrop(svgContainer);
+    this.registerDomEvent(svgContainer, "scroll", () => this.scrollToPan());
     this.attachWindowListeners(this.containerEl.win);
     this.register(this.containerEl.onWindowMigrated((win) => this.attachWindowListeners(win)));
     this.register(() => {
@@ -2153,8 +2381,15 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
       window.cancelAnimationFrame(resizeFrame);
       resizeFrame = window.requestAnimationFrame(() => {
         this.syncViewportClip();
-        if (this.needsFraming) this.frameMap();
-        else this.ensureNodeInView(this.selectedNodeId);
+        if (this.needsFraming) {
+          this.frameMap();
+        } else if (this.scrivenings) {
+          if (import_obsidian9.Platform.isMobile) this.scrivenings.keepWritingVisible();
+          else this.scrivenings.scrollTo(this.selectedNodeId, "nearest");
+        } else {
+          this.fitWritingCard();
+          this.ensureNodeInView(this.selectedNodeId);
+        }
       });
     });
     observer.observe(svgContainer);
@@ -2182,8 +2417,8 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     this.makeToolbarMovable(controls);
     const addButton = (container, icon, tooltip, onClick) => {
       const button = container.createDiv({ cls: "mindmap-control-btn" });
-      (0, import_obsidian8.setIcon)(button, icon);
-      (0, import_obsidian8.setTooltip)(button, tooltip);
+      (0, import_obsidian9.setIcon)(button, icon);
+      (0, import_obsidian9.setTooltip)(button, tooltip);
       this.registerDomEvent(button, "click", () => {
         onClick();
         window.requestAnimationFrame(() => this.focusIfActive());
@@ -2192,7 +2427,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     };
     const toggle = addButton(controls, "lucide-menu", "Menu", () => {
       const collapsed = controls.classList.toggle("is-collapsed");
-      (0, import_obsidian8.setIcon)(toggle, collapsed ? "lucide-menu" : "lucide-chevron-left");
+      (0, import_obsidian9.setIcon)(toggle, collapsed ? "lucide-menu" : "lucide-chevron-left");
     });
     toggle.classList.add("toolbar-toggle-btn");
     const buttons = controls.createDiv({ cls: "toolbar-buttons" });
@@ -2203,7 +2438,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     addButton(buttons, "lucide-file-text", "Full note", () => void this.exportFullNote());
     const addMenuButton = (icon, tooltip, entries) => {
       const button = addButton(buttons, icon, tooltip, () => {
-        const menu = new import_obsidian8.Menu();
+        const menu = new import_obsidian9.Menu();
         for (const [title, itemIcon, onClick] of entries) {
           menu.addItem((item) => item.setTitle(title).setIcon(itemIcon).onClick(onClick));
         }
@@ -2220,6 +2455,14 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
       ["Export Markdown outline", "lucide-file-text", () => void this.exportOutline()],
       ["Export OPML", "lucide-list-tree", () => this.exportOpml()]
     ]);
+    if (!import_obsidian9.Platform.isMobile) return;
+    const step = (run) => () => {
+      if (this.edit) this.commitEdit(false);
+      this.focusContainer();
+      run();
+    };
+    addButton(buttons, "lucide-undo-2", "Undo", step(() => this.undo()));
+    addButton(buttons, "lucide-redo-2", "Redo", step(() => this.redo()));
   }
   /** The menu can be dragged out of the way; every map uses the same place. */
   makeToolbarMovable(toolbar) {
@@ -2230,7 +2473,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
       const pane = (_a = this.svgContainerEl) == null ? void 0 : _a.getBoundingClientRect();
       if (e.button !== 0 || !pane) return;
       const start = toolbar.getBoundingClientRect();
-      const threshold = e.pointerType === "mouse" ? DRAG_THRESHOLD2 : LONG_PRESS_MOVE_THRESHOLD;
+      const threshold = isTouch(e) ? LONG_PRESS_MOVE_THRESHOLD : DRAG_THRESHOLD2;
       this.trackPointer(e, {
         move: (move) => {
           const dx = move.clientX - e.clientX;
@@ -2284,8 +2527,11 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
   }
   /** Never pulls the focus away from another pane, a dialog, or a text that is being edited. */
   focusIfActive() {
+    var _a;
     if (this.edit || this.app.workspace.getActiveViewOfType(_MindMapView) !== this) return;
-    if (this.containerEl.doc.querySelector(".modal-container")) return;
+    const { doc } = this.containerEl;
+    if (doc.querySelector(".modal-container")) return;
+    if (this.isTextField(doc.activeElement) && ((_a = this.svgContainerEl) == null ? void 0 : _a.contains(doc.activeElement))) return;
     this.focusContainer();
   }
   attachWindowListeners(win) {
@@ -2624,8 +2870,8 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     const opens = nodes.length === 0 || nodes.some((node) => !node.expanded);
     if (!this.memosButton || opens === this.memosButtonOpens) return;
     this.memosButtonOpens = opens;
-    (0, import_obsidian8.setIcon)(this.memosButton, opens ? "lucide-chevrons-up-down" : "lucide-chevrons-down-up");
-    (0, import_obsidian8.setTooltip)(this.memosButton, opens ? "Show all memos" : "Hide all memos");
+    (0, import_obsidian9.setIcon)(this.memosButton, opens ? "lucide-chevrons-up-down" : "lucide-chevrons-down-up");
+    (0, import_obsidian9.setTooltip)(this.memosButton, opens ? "Show all memos" : "Hide all memos");
   }
   /** Opens every node that has a text. When all of them are open already, closes them. */
   toggleAllMemos() {
@@ -2639,7 +2885,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
       }
       return nodes.length > 0;
     });
-    if (!changed && !this.isUnreadable) new import_obsidian8.Notice("No node has a memo or a linked note yet.");
+    if (!changed && !this.isUnreadable) new import_obsidian9.Notice("No node has a memo or a linked note yet.");
   }
   writeMemo(nodeId, text) {
     const node = findNodeById(this.root, nodeId);
@@ -2686,9 +2932,10 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
       if (this.selectedNodeId !== "root") this.scrivenings.scrollTo(this.selectedNodeId, "start");
     }
     container.classList.toggle("is-scrivenings", this.scrivenings !== null);
+    this.setSwipeProtection(container, this.scrivenings === null);
     if (this.scriveningsButton) {
       this.scriveningsButton.classList.toggle("is-active", this.scrivenings !== null);
-      (0, import_obsidian8.setTooltip)(this.scriveningsButton, this.scrivenings ? "Back to map" : "Scrivenings view");
+      (0, import_obsidian9.setTooltip)(this.scriveningsButton, this.scrivenings ? "Back to map" : "Scrivenings view");
     }
     this.focusIfActive();
   }
@@ -2709,8 +2956,45 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     if (!this.scrivenings) return;
     this.closeScrivenings();
     (_a = this.svgContainerEl) == null ? void 0 : _a.classList.remove("is-scrivenings");
+    if (this.svgContainerEl) this.setSwipeProtection(this.svgContainerEl, true);
     (_b = this.scriveningsButton) == null ? void 0 : _b.classList.remove("is-active");
-    if (this.scriveningsButton) (0, import_obsidian8.setTooltip)(this.scriveningsButton, "Scrivenings view");
+    if (this.scriveningsButton) (0, import_obsidian9.setTooltip)(this.scriveningsButton, "Scrivenings view");
+  }
+  /** On phones and tablets Obsidian opens its sidebars with a swipe, unless an element asks it not to. */
+  setSwipeProtection(container, protect) {
+    if (protect) container.setAttribute("data-ignore-swipe", "true");
+    else container.removeAttribute("data-ignore-swipe");
+  }
+  /** The on-screen keyboard leaves little room: the card that is being written in gets lower to fit above it. */
+  fitWritingCard() {
+    var _a, _b;
+    const pane = (_b = (_a = this.svgContainerEl) == null ? void 0 : _a.clientHeight) != null ? _b : 0;
+    const room = Math.max(MIN_MEMO_HEIGHT, (pane - 2 * VIEW_PADDING) / this.zoom - NODE_HEIGHT);
+    for (const card of this.cards.values()) {
+      const isLow = import_obsidian9.Platform.isMobile && pane > 0 && card.isEditing && room < this.settings.memoMaxHeight;
+      const height = isLow ? `${Math.floor(room)}px` : "";
+      if (card.el.style.getPropertyValue("--mindmap-memo-height") === height) continue;
+      card.el.setCssProps({ "--mindmap-memo-height": height });
+      card.revealCursor();
+    }
+  }
+  /** Fingers scroll long texts, and move the map everywhere else. */
+  markScrollableCards() {
+    for (const { el } of this.cards.values()) {
+      el.classList.toggle("is-scrollable", el.scrollHeight > el.clientHeight + 1);
+    }
+  }
+  /** Before the on-screen keyboard opens: a memo that it would cover moves to the top of the map. */
+  moveAboveKeyboard(nodeId) {
+    var _a, _b;
+    const pane = (_a = this.svgContainerEl) == null ? void 0 : _a.getBoundingClientRect();
+    const node = (_b = this.nodeElements.get(nodeId)) == null ? void 0 : _b.rect.getBoundingClientRect();
+    if (!pane || !node) return;
+    const top = node.top - pane.top;
+    const height = Math.max(node.height, (NODE_HEIGHT + MIN_MEMO_HEIGHT) * this.zoom);
+    if (top <= VIEW_PADDING || top + height <= pane.height * FREE_ABOVE_KEYBOARD) return;
+    this.panY += VIEW_PADDING - top;
+    this.updateTransform();
   }
   /** Creates, updates and removes cards so that they match the opened nodes. */
   syncCards() {
@@ -2756,6 +3040,8 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
   /** Redraws after texts changed their height, without moving the selected node on screen. */
   fitCards() {
     var _a;
+    this.fitWritingCard();
+    this.markScrollableCards();
     const fits = Array.from(this.cards).every(([id, card]) => {
       var _a2;
       const drawn = Number((_a2 = this.nodeElements.get(id)) == null ? void 0 : _a2.rect.getAttribute("height"));
@@ -2779,7 +3065,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
       this.selectOnly("root");
       return true;
     });
-    if (replaced) new import_obsidian8.Notice("Mind map replaced. Undo brings the previous one back.");
+    if (replaced) new import_obsidian9.Notice("Mind map replaced. Undo brings the previous one back.");
   }
   promptMarkdownImport() {
     if (this.isUnreadable) return;
@@ -2816,10 +3102,10 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     try {
       const name = `${sanitizeFileName(this.root.text)} (${kind})`;
       const file = await createUniqueFile(this.app, this.settings.exportFolder, name, "md", await buildContent());
-      new import_obsidian8.Notice(`Mind map exported: ${file.path}`);
+      new import_obsidian9.Notice(`Mind map exported: ${file.path}`);
       await this.app.workspace.getLeaf("tab").openFile(file);
     } catch (error) {
-      new import_obsidian8.Notice(`Failed to export: ${errorMessage(error)}`);
+      new import_obsidian9.Notice(`Failed to export: ${errorMessage(error)}`);
     }
   }
   // ---------------------------------------------------------------- linked notes
@@ -2851,7 +3137,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
       const path = joinPath(this.settings.exportFolder, `${name}.md`);
       await ensureFolder(this.app, this.settings.exportFolder);
       const existing = this.app.vault.getAbstractFileByPath(path);
-      const file = existing instanceof import_obsidian8.TFile ? existing : await this.app.vault.create(path, memo);
+      const file = existing instanceof import_obsidian9.TFile ? existing : await this.app.vault.create(path, memo);
       const alias = link ? link.alias : name === title || /[[\]|]/.test(title) ? null : title;
       const newLink = this.linkTo(file);
       this.mutate(() => {
@@ -2862,21 +3148,21 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
         return true;
       });
       await this.app.workspace.getLeaf("tab").openFile(file);
-      new import_obsidian8.Notice(existing ? `Linked existing note: ${file.basename}` : `New note created and linked: ${file.basename}`);
+      new import_obsidian9.Notice(existing ? `Linked existing note: ${file.basename}` : `New note created and linked: ${file.basename}`);
     } catch (error) {
-      new import_obsidian8.Notice(`Error creating note: ${errorMessage(error)}`);
+      new import_obsidian9.Notice(`Error creating note: ${errorMessage(error)}`);
     }
   }
   async openLinkedNote(nodeId) {
     var _a, _b;
     const link = parseWikiLink((_b = (_a = findNodeById(this.root, nodeId)) == null ? void 0 : _a.text) != null ? _b : "");
     if (!link) {
-      new import_obsidian8.Notice("No linked note found in this node.");
+      new import_obsidian9.Notice("No linked note found in this node.");
       return;
     }
     const file = this.app.metadataCache.getFirstLinkpathDest(link.path, this.sourcePath);
     if (!file) {
-      new import_obsidian8.Notice(`File not found: ${link.path}`);
+      new import_obsidian9.Notice(`File not found: ${link.path}`);
       return;
     }
     const eState = link.subpath ? { subpath: link.subpath } : void 0;
@@ -2890,7 +3176,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
       const name = newName.trim();
       if (name && name !== file.basename) {
         const path = joinPath((_b = (_a = file.parent) == null ? void 0 : _a.path) != null ? _b : "", `${name}.${file.extension}`);
-        this.app.fileManager.renameFile(file, path).catch((error) => new import_obsidian8.Notice(`Failed to rename: ${errorMessage(error)}`));
+        this.app.fileManager.renameFile(file, path).catch((error) => new import_obsidian9.Notice(`Failed to rename: ${errorMessage(error)}`));
       }
       this.containerEl.win.setTimeout(() => this.focusIfActive(), 50);
     }).open();
@@ -2919,7 +3205,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
       await fileManager.renameFile(file, newPath);
       return true;
     } catch (error) {
-      new import_obsidian8.Notice(`Failed to rename linked note: ${errorMessage(error)}`);
+      new import_obsidian9.Notice(`Failed to rename linked note: ${errorMessage(error)}`);
       return false;
     }
   }
@@ -2944,7 +3230,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
       type: "text",
       cls: "mindmap-edit-input",
       value: node.text,
-      attr: { autocomplete: "off", autocorrect: "off", autocapitalize: "off", spellcheck: "false" }
+      attr: { autocomplete: "off", autocorrect: "off", autocapitalize: "off", spellcheck: "false", enterkeyhint: "done" }
     });
     const session = {
       nodeId: node.id,
@@ -2973,8 +3259,9 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
       }
       this.commitEdit(false);
     });
+    const isComposing = watchComposition(input);
     input.addEventListener("keydown", (e) => {
-      if (e.isComposing || !["Enter", "Tab", "Escape"].includes(e.key)) return;
+      if (isComposing(e) || !["Enter", "Tab", "Escape"].includes(e.key)) return;
       e.preventDefault();
       e.stopPropagation();
       this.suppressHotkeysUntil = Date.now() + 150;
@@ -3042,7 +3329,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     const left = node.left - pane.left;
     const right = node.right - pane.left;
     const growsLeft = this.sideOf(session.nodeId) === "left";
-    const fontSize = Math.max(import_obsidian8.Platform.isMobile ? 16 : 11, TITLE_FONT_SIZE * this.zoom);
+    const fontSize = Math.max(import_obsidian9.Platform.isMobile ? 16 : 11, TITLE_FONT_SIZE * this.zoom);
     const scale = fontSize / TITLE_FONT_SIZE;
     const room = (growsLeft ? right : pane.width - left) - EDITOR_MARGIN;
     const width = Math.max(node.width, Math.min(this.painter.typedWidth(session.input.value) * scale, room));
@@ -3069,7 +3356,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     if (!this.selectedNodeIds.has(nodeId)) this.selectOnly(nodeId);
     this.selectedNodeId = nodeId;
     this.updateSelectionStyles();
-    const menu = new import_obsidian8.Menu();
+    const menu = new import_obsidian9.Menu();
     const add = (title, icon, onClick) => menu.addItem((item) => item.setTitle(title).setIcon(icon).onClick(onClick));
     const isRoot = nodeId === "root";
     if (!isRoot) add("Add sibling", "plus-with-circle", () => this.addSiblingNode(nodeId));
@@ -3101,7 +3388,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
   openColorMenu(x, y) {
     var _a;
     const current = (_a = findNodeById(this.root, this.selectedNodeId)) == null ? void 0 : _a.color;
-    const menu = new import_obsidian8.Menu().setUseNativeMenu(false);
+    const menu = new import_obsidian9.Menu().setUseNativeMenu(false);
     for (const color of [void 0, ...NODE_COLORS]) {
       const name = color != null ? color : "default";
       const title = createFragment();
@@ -3147,60 +3434,63 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     this.registerDomEvent(container, "pointerdown", (e) => {
       const target = targetElement(e);
       const cardId = (target == null ? void 0 : target.closest(".mindmap-cards")) ? this.nodeIdFromEvent(e) : null;
+      const touch = isTouch(e);
       if (cardId && !this.selectedNodeIds.has(cardId)) {
         this.selectOnly(cardId);
         this.updateSelectionStyles();
       }
+      if (cardId && touch && !(target == null ? void 0 : target.closest("textarea"))) this.startCardPan(e);
       if (!target || !svg.contains(target)) return;
       if (e.button !== 0 && e.button !== 1) return;
+      const nodeId = this.nodeIdFromEvent(e);
       this.focusContainer();
       this.hideTooltip();
-      const nodeId = this.nodeIdFromEvent(e);
+      if (touch) this.capturePointer(container, e);
+      const isDoubleTap = touch && nodeId !== null && this.nodeTaps.isSecond(e, nodeId);
+      this.nodeTaps.reset();
       if (nodeId && e.button === 0) {
-        if (target.closest(".mindmap-memo-hit") && !(e.ctrlKey || e.metaKey || e.shiftKey)) {
+        if (isDoubleTap) {
+          this.startNodePointer(e, nodeId, () => {
+            if (touch) this.ignoreTapUntil = Date.now() + TAP_END_MS;
+            this.openOrEdit(nodeId);
+          });
+        } else if (target.closest(".mindmap-memo-hit") && !(e.ctrlKey || e.metaKey || e.shiftKey)) {
           this.startNodePointer(e, nodeId, () => {
             var _a;
             const node = findNodeById(this.root, nodeId);
             const isBlank = !(node == null ? void 0 : node.note) && !parseWikiLink((_a = node == null ? void 0 : node.text) != null ? _a : "");
+            if (touch) this.ignoreTapUntil = Date.now() + TAP_END_MS;
             this.containerEl.win.setTimeout(() => this.toggleMemo(nodeId, isBlank), 0);
           });
         } else if (target.closest(".mindmap-open-hit")) {
           e.preventDefault();
-          this.trackPointer(e, {
-            move: () => {
-            },
-            end: (up) => {
-              if (up) void this.openLinkedNote(nodeId);
-            }
-          });
+          this.onRelease(e, () => void this.openLinkedNote(nodeId));
         } else if (target.closest(".mindmap-node-toggle-hit")) {
           e.preventDefault();
-          this.toggleCollapse([nodeId]);
+          if (touch) this.onRelease(e, () => this.toggleCollapse([nodeId]));
+          else this.toggleCollapse([nodeId]);
         } else {
           this.startNodePointer(e, nodeId);
         }
         return;
       }
       setCursor("grabbing");
-      const startX = e.clientX - this.panX;
-      const startY = e.clientY - this.panY;
-      this.trackPointer(e, {
-        move: (move) => {
-          this.panX = move.clientX - startX;
-          this.panY = move.clientY - startY;
-          this.updateTransform();
-        },
-        end: () => setCursor(null)
-      });
+      this.trackPointer(e, { move: this.panFrom(e), end: () => setCursor(null) });
     });
+    this.registerTouchGestures(container);
     this.registerDomEvent(container, "contextmenu", (e) => {
+      var _a, _b;
       const nodeId = this.nodeIdFromEvent(e);
       if (!nodeId || this.isTextField(targetElement(e))) return;
+      const selection = import_obsidian9.Platform.isMobile ? container.win.getSelection() : null;
+      if (selection && !selection.isCollapsed && ((_a = targetElement(e)) == null ? void 0 : _a.closest(".mindmap-cards"))) return;
       e.preventDefault();
+      (_b = this.cancelPointerAction) == null ? void 0 : _b.call(this);
       if (Date.now() - this.lastMenuOpenedAt > 800) this.openNodeMenu(nodeId, e.clientX, e.clientY);
     });
     this.registerDomEvent(container, "dblclick", (e) => {
       var _a;
+      if (Date.now() < this.ignoreTapUntil) return;
       const nodeId = this.nodeIdFromEvent(e);
       if (!nodeId || ((_a = targetElement(e)) == null ? void 0 : _a.closest(".mindmap-node-toggle-hit, .mindmap-memo-hit, .mindmap-open-hit, .mindmap-cards, .mindmap-scrivenings"))) return;
       this.openOrEdit(nodeId);
@@ -3226,7 +3516,144 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
       const inCard = (_a = targetElement(e)) == null ? void 0 : _a.closest(".mindmap-cards, .mindmap-scrivenings");
       this.updateTooltip(inCard ? null : this.nodeIdFromEvent(e), e.clientX, e.clientY);
     });
-    this.registerDomEvent(container, "pointerleave", () => this.hideTooltip());
+    this.registerDomEvent(container, "pointerleave", (e) => {
+      if (!isTouch(e)) this.hideTooltip();
+    });
+  }
+  /** Two fingers zoom and move the map, also on opened texts; so does pinching on the trackpad of an iPad. */
+  registerTouchGestures(container) {
+    const pinch = new Pinch();
+    let stopFollowing = null;
+    const follow = () => {
+      const win = container.win;
+      const onMove = (e) => {
+        const step = pinch.move(e);
+        if (!step) return;
+        this.panX += step.dx;
+        this.panY += step.dy;
+        this.zoomAt(step.center.x, step.center.y, this.zoom * step.scale);
+      };
+      const onEnd = (e) => {
+        if (!pinch.release(e)) return;
+        stopFollowing == null ? void 0 : stopFollowing();
+        stopFollowing = null;
+      };
+      win.addEventListener("pointermove", onMove);
+      win.addEventListener("pointerup", onEnd);
+      win.addEventListener("pointercancel", onEnd);
+      return () => {
+        win.removeEventListener("pointermove", onMove);
+        win.removeEventListener("pointerup", onEnd);
+        win.removeEventListener("pointercancel", onEnd);
+      };
+    };
+    this.register(() => stopFollowing == null ? void 0 : stopFollowing());
+    this.registerDomEvent(
+      container,
+      "pointerdown",
+      (e) => {
+        var _a, _b;
+        if (e.pointerType !== "touch" || this.scrivenings || this.isUnreadable) return;
+        if (!((_a = targetElement(e)) == null ? void 0 : _a.closest(".mindmap-svg, .mindmap-cards"))) return;
+        stopFollowing == null ? void 0 : stopFollowing();
+        stopFollowing = follow();
+        if (!pinch.press(e)) return;
+        e.stopImmediatePropagation();
+        (_b = this.cancelPointerAction) == null ? void 0 : _b.call(this);
+        this.nodeTaps.reset();
+        this.capturePointer(container, e);
+      },
+      { capture: true }
+    );
+    this.registerDomEvent(
+      container,
+      "touchstart",
+      (e) => {
+        if (!this.scrivenings && e.touches.length > 1 && e.cancelable) e.preventDefault();
+      },
+      { passive: false }
+    );
+    this.registerDomEvent(
+      container,
+      "touchend",
+      (e) => {
+        if (Date.now() < this.ignoreTapUntil && e.cancelable) e.preventDefault();
+      },
+      { passive: false }
+    );
+    this.registerDomEvent(
+      container,
+      "click",
+      (e) => {
+        var _a;
+        if (Date.now() >= this.ignoreTapUntil || !((_a = targetElement(e)) == null ? void 0 : _a.closest(".mindmap-cards"))) return;
+        e.preventDefault();
+        e.stopPropagation();
+      },
+      { capture: true }
+    );
+    let startZoom = 1;
+    const onGesture = (e) => {
+      if (this.scrivenings) return;
+      e.preventDefault();
+      if (pinch.isActive) return;
+      const { scale, clientX, clientY } = e;
+      if (e.type === "gesturestart") startZoom = this.zoom;
+      else this.zoomAt(clientX, clientY, startZoom * scale);
+    };
+    for (const type of ["gesturestart", "gesturechange"]) {
+      container.addEventListener(type, onGesture);
+      this.register(() => container.removeEventListener(type, onGesture));
+    }
+  }
+  /** Keeps the events of a finger coming when the element it touched is redrawn. */
+  capturePointer(container, e) {
+    try {
+      container.setPointerCapture(e.pointerId);
+    } catch (e2) {
+    }
+  }
+  panFrom(start) {
+    const startX = start.clientX - this.panX;
+    const startY = start.clientY - this.panY;
+    return (e) => {
+      this.panX = e.clientX - startX;
+      this.panY = e.clientY - startY;
+      this.updateTransform();
+    };
+  }
+  /** Opened texts can cover most of the screen, so the map can also be moved on them. */
+  startCardPan(start) {
+    var _a, _b;
+    const isScrollable = (_b = (_a = targetElement(start)) == null ? void 0 : _a.closest(".mindmap-node-body")) == null ? void 0 : _b.classList.contains("is-scrollable");
+    const pressedAt = Date.now();
+    let pan = null;
+    let isOther = false;
+    this.trackPointer(start, {
+      move: (e) => {
+        if (!pan && !isOther && pressDistance(e, start) > LONG_PRESS_MOVE_THRESHOLD) {
+          const isVertical = Math.abs(e.clientY - start.clientY) > Math.abs(e.clientX - start.clientX);
+          isOther = Date.now() - pressedAt > PAN_START_MS || Boolean(isScrollable) && isVertical;
+          if (!isOther) pan = this.panFrom(e);
+        }
+        pan == null ? void 0 : pan(e);
+      },
+      end: () => {
+        if (pan) this.ignoreTapUntil = Date.now() + TAP_END_MS;
+      }
+    });
+  }
+  /** Runs an action when the pointer is released where it was pressed. */
+  onRelease(start, action) {
+    let moved = false;
+    this.trackPointer(start, {
+      move: (e) => {
+        if (pressDistance(e, start) > LONG_PRESS_MOVE_THRESHOLD) moved = true;
+      },
+      end: (up) => {
+        if (up && !moved) action();
+      }
+    });
   }
   /** Follows one pointer until it is released, cancelled by the system, or the view closes. */
   trackPointer(start, handlers) {
@@ -3261,6 +3688,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
   /** Press on a node: select it, then drag it or (touch) open its menu after a long press. */
   startNodePointer(e, nodeId, onClick) {
     const extend = e.ctrlKey || e.metaKey || e.shiftKey;
+    const touch = isTouch(e);
     const narrowOnRelease = !extend && this.selectedNodeIds.size > 1 && this.selectedNodeIds.has(nodeId);
     if (extend) {
       this.toggleInSelection(nodeId);
@@ -3278,10 +3706,10 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     this.trackPointer(e, {
       move: (move) => {
         var _a;
-        const distance = Math.max(Math.abs(move.clientX - e.clientX), Math.abs(move.clientY - e.clientY));
+        const distance = pressDistance(move, e);
         if (distance > LONG_PRESS_MOVE_THRESHOLD) window.clearTimeout(longPress);
         if (nodeId === "root") return;
-        const threshold = e.pointerType === "mouse" ? DRAG_THRESHOLD2 : LONG_PRESS_MOVE_THRESHOLD;
+        const threshold = touch ? LONG_PRESS_MOVE_THRESHOLD : DRAG_THRESHOLD2;
         if (!ghost && distance > threshold) {
           ghost = this.createGhost(nodeId);
           (_a = this.svgContainerEl) == null ? void 0 : _a.classList.add("is-dragging-node");
@@ -3303,13 +3731,18 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
           if (up && target) this.dropNodes(nodeId, target);
         } else if (up && onClick) {
           onClick();
-        } else if (up && narrowOnRelease) {
-          this.selectOnly(nodeId);
-          this.updateSelectionStyles();
+        } else if (up) {
+          if (narrowOnRelease) {
+            this.selectOnly(nodeId);
+            this.updateSelectionStyles();
+          }
+          if (!touch || extend || pressDistance(up, e) > LONG_PRESS_MOVE_THRESHOLD) return;
+          this.nodeTaps.add(up, nodeId);
+          this.showTapTooltip(nodeId, up);
         }
       }
     });
-    if (e.pointerType !== "mouse") {
+    if (touch) {
       longPress = window.setTimeout(() => {
         var _a;
         if (ghost) return;
@@ -3447,7 +3880,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     const { dragManager } = this.app;
     const context = (_a = dragManager == null ? void 0 : dragManager.viewDragContext) != null ? _a : dragManager == null ? void 0 : dragManager.activeDrag;
     for (const file2 of [context == null ? void 0 : context.file, (_b = dragManager == null ? void 0 : dragManager.draggable) == null ? void 0 : _b.file]) {
-      if (file2 instanceof import_obsidian8.TFile) return this.linkTo(file2);
+      if (file2 instanceof import_obsidian9.TFile) return this.linkTo(file2);
     }
     const text = (_c = e.dataTransfer) == null ? void 0 : _c.getData("text/plain").replace(/\s+/g, " ").trim();
     if (!text || text.length >= 200) return null;
@@ -3468,6 +3901,19 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     (_a = this.g) == null ? void 0 : _a.setAttribute("transform", `translate(${this.panX}, ${this.panY}) scale(${this.zoom})`);
     (_b = this.cardLayerEl) == null ? void 0 : _b.setCssStyles({ transform: `translate(${this.panX}px, ${this.panY}px) scale(${this.zoom})` });
     this.positionEditor();
+  }
+  /**
+   * Browsers scroll the pane to show the cursor, for example when the on-screen keyboard covers it, although
+   * it has no scroll bars. That would leave the drawing outside of the screen, so the map moves instead.
+   */
+  scrollToPan() {
+    const pane = this.svgContainerEl;
+    if (!pane || pane.scrollLeft === 0 && pane.scrollTop === 0) return;
+    this.panX -= pane.scrollLeft;
+    this.panY -= pane.scrollTop;
+    pane.scrollLeft = 0;
+    pane.scrollTop = 0;
+    this.updateTransform();
   }
   /** Zooms while keeping the point under the cursor in place. */
   zoomAt(clientX, clientY, zoom) {
@@ -3499,6 +3945,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
   /** Pan just enough so the node fits in the visible map pane. */
   ensureNodeInView(nodeId) {
     var _a, _b;
+    this.scrollToPan();
     (_a = this.scrivenings) == null ? void 0 : _a.scrollTo(nodeId, "nearest");
     const elements = this.nodeElements.get(nodeId);
     const pane = (_b = this.svgContainerEl) == null ? void 0 : _b.getBoundingClientRect();
@@ -3556,7 +4003,7 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
       const { cx, cy } = this.painter.drawToggle(group, node, size, this.sideOf(node.id));
       group.createSvg("circle", {
         cls: "mindmap-node-toggle-hit",
-        attr: { cx, cy, r: 15, fill: "white", "fill-opacity": 0 }
+        attr: { cx, cy, r: import_obsidian9.Platform.isMobile ? 24 : 15, fill: "white", "fill-opacity": 0 }
       });
     }
     const rect = this.painter.drawNodeBox(group, node, size);
@@ -3570,16 +4017,19 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
   drawMemoButton(group, node, width) {
     var _a, _b;
     const icon = (_a = group.querySelector(".mindmap-node-icon")) != null ? _a : this.painter.drawIcon(group, node, width);
-    const hint = this.painter.hasIcon(node) ? [] : ["is-hint"];
+    const hasIcon = this.painter.hasIcon(node);
+    const before = import_obsidian9.Platform.isMobile ? hasIcon ? 18 : 10 : ICON_GAP;
+    const above = import_obsidian9.Platform.isMobile ? (NODE_HEIGHT - ICON_SIZE) / 2 : ICON_GAP;
+    const hint = hasIcon ? [] : ["is-hint"];
     icon.classList.add(...hint);
     group.classList.toggle("has-hint", hint.length > 0);
     const hit = group.createSvg("rect", {
       cls: ["mindmap-memo-hit", ...hint],
       attr: {
-        x: -ICON_GAP,
-        y: -ICON_GAP,
-        width: ICON_SIZE + 2 * ICON_GAP,
-        height: ICON_SIZE + 2 * ICON_GAP,
+        x: -before,
+        y: -above,
+        width: before + ICON_SIZE + ICON_GAP,
+        height: ICON_SIZE + 2 * above,
         fill: "white",
         "fill-opacity": 0,
         "aria-label": node.expanded ? "Close memo" : "Open memo"
@@ -3599,9 +4049,10 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
       cls: "mindmap-open-icon",
       attr: { d: OPEN_NOTE_PATH, transform: `scale(${ICON_SIZE / 24})` }
     });
+    const [around, above] = import_obsidian9.Platform.isMobile ? [12, (NODE_HEIGHT - ICON_SIZE) / 2] : [5, 5];
     button.createSvg("rect", {
       cls: "mindmap-open-hit",
-      attr: { x: -4, y: -4, width: ICON_SIZE + 10, height: ICON_SIZE + 10, fill: "white", "fill-opacity": 0, "aria-label": "Open note" }
+      attr: { x: 1 - around, y: 1 - above, width: ICON_SIZE + 2 * around, height: ICON_SIZE + 2 * above, fill: "white", "fill-opacity": 0, "aria-label": "Open note" }
     });
   }
   sizeOf(node) {
@@ -3624,15 +4075,27 @@ var MindMapView = class _MindMapView extends import_obsidian8.TextFileView {
     this.tooltipEl.textContent = text;
     this.tooltipEl.setCssStyles({ left: `${clientX + 15}px`, top: `${clientY + 15}px` });
   }
+  /** Fingers cannot point at a node without touching it, so a tap shows what a shortened title leaves out. */
+  showTapTooltip(nodeId, { clientX, clientY }) {
+    this.updateTooltip(nodeId, clientX, clientY);
+    const { tooltipEl } = this;
+    if (!tooltipEl) return;
+    const win = this.containerEl.win;
+    const x = Math.max(8, Math.min(clientX - tooltipEl.offsetWidth / 2, win.innerWidth - tooltipEl.offsetWidth - 8));
+    const y = Math.max(8, clientY - tooltipEl.offsetHeight - 32);
+    tooltipEl.setCssStyles({ left: `${x}px`, top: `${y}px` });
+    this.tooltipTimer = win.setTimeout(() => this.hideTooltip(), TAP_TOOLTIP_MS);
+  }
   hideTooltip() {
     var _a;
+    this.containerEl.win.clearTimeout(this.tooltipTimer);
     (_a = this.tooltipEl) == null ? void 0 : _a.remove();
     this.tooltipEl = null;
   }
 };
 
 // src/core/main.ts
-var MindMapPlugin = class extends import_obsidian9.Plugin {
+var MindMapPlugin = class extends import_obsidian10.Plugin {
   constructor() {
     super(...arguments);
     /** Previews that are currently shown in canvases and notes. */
@@ -3684,7 +4147,7 @@ var MindMapPlugin = class extends import_obsidian9.Plugin {
     addViewCommand("toggle-all-memos", "Show or hide all memos", (view) => view.toggleAllMemos());
     this.registerEvent(
       this.app.vault.on("rename", (file, oldPath) => {
-        if (!(file instanceof import_obsidian9.TFile)) return;
+        if (!(file instanceof import_obsidian10.TFile)) return;
         this.renameQueue = this.renameQueue.then(() => this.updateLinksAfterRename(file, oldPath)).catch((error) => console.error("Simple Mindmap: could not update links after a rename", error));
       })
     );
@@ -3713,7 +4176,7 @@ var MindMapPlugin = class extends import_obsidian9.Plugin {
       const file = await createUniqueFile(this.app, this.settings.exportFolder, baseName, "mindmap", content);
       await this.app.workspace.getLeaf("tab").openFile(file);
     } catch (error) {
-      new import_obsidian9.Notice(`Error creating mind map: ${errorMessage(error)}`);
+      new import_obsidian10.Notice(`Error creating mind map: ${errorMessage(error)}`);
     }
   }
   async importNote(file) {

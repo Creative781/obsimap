@@ -1,7 +1,9 @@
 import { setIcon, setTooltip } from "obsidian";
 import type { MindMapNode } from "../shared/types";
+import { watchComposition } from "./hotkeys";
 import { linkDisplayText, parseWikiLink } from "./links";
 import { fitHeight, NodeText, type NodeTextHost } from "./node-text";
+import { isTouch, onDoublePress, pressDistance } from "./touch";
 import { ensureRootChildSides, findNodeById } from "./tree";
 
 /**
@@ -33,6 +35,9 @@ export interface ScriveningsHost extends NodeTextHost {
 }
 
 const DRAG_THRESHOLD = 5;
+/** Fingers scroll the text. Holding a title this long picks it up; holding it longer opens its menu. */
+const PICK_UP_MS = 350;
+const TAP_THRESHOLD = 10;
 const SCROLL_EDGE = 48;
 
 class Section {
@@ -44,6 +49,7 @@ class Section {
     private input: HTMLTextAreaElement | null = null;
     private buttonEl: HTMLElement;
     private isLinked: boolean | null = null;
+    private isPickedUp = false;
 
     constructor(parent: HTMLElement, private host: ScriveningsHost, private nodeId: string, onDrag: (e: PointerEvent) => void) {
         this.el = parent.createDiv({ cls: "mindmap-section" });
@@ -51,11 +57,21 @@ class Section {
         this.headEl = this.el.createDiv({ cls: "mindmap-section-head" });
         this.titleEl = this.headEl.createDiv({ cls: "mindmap-section-title", attr: { "data-node-id": nodeId } });
         this.titleEl.addEventListener("pointerdown", (e) => {
-            if (e.button !== 0) return;
-            host.selectNode(nodeId, e.ctrlKey || e.metaKey || e.shiftKey);
-            onDrag(e);
+            if (e.button === 0) onDrag(e);
         });
-        this.titleEl.addEventListener("dblclick", () => host.openNode(nodeId));
+        // While a picked up title is being moved, the text must not scroll. iOS only accepts this from
+        // listeners that were there before the touch.
+        this.titleEl.addEventListener(
+            "touchmove",
+            (e) => {
+                if (this.isPickedUp && e.cancelable) e.preventDefault();
+            },
+            { passive: false }
+        );
+        onDoublePress(this.titleEl, () => {
+            host.openNode(nodeId);
+            return true;
+        });
 
         this.buttonEl = this.headEl.createDiv({ cls: "mindmap-section-button" });
         this.buttonEl.addEventListener("click", () => {
@@ -89,9 +105,18 @@ class Section {
         this.text.update(node);
     }
 
+    get isEditingTitle(): boolean {
+        return this.input !== null;
+    }
+
+    setPickedUp(pickedUp: boolean): void {
+        this.isPickedUp = pickedUp;
+        this.headEl.classList.toggle("is-picked-up", pickedUp);
+    }
+
     editTitle(): void {
         if (this.input) return;
-        const input = createEl("textarea", { cls: "mindmap-section-input", attr: { rows: 1 } });
+        const input = createEl("textarea", { cls: "mindmap-section-input", attr: { rows: 1, enterkeyhint: "done" } });
         input.value = this.host.getTitle(this.nodeId);
         this.input = input;
         this.headEl.classList.add("is-editing");
@@ -103,8 +128,9 @@ class Section {
         input.addEventListener("blur", () => {
             if (this.el.doc.activeElement !== input) this.finishTitle(true);
         });
+        const isComposing = watchComposition(input);
         input.addEventListener("keydown", (e) => {
-            if (e.isComposing || !["Enter", "Tab", "Escape"].includes(e.key)) return;
+            if (isComposing(e) || !["Enter", "Tab", "Escape"].includes(e.key)) return;
             e.preventDefault();
             e.stopPropagation();
             this.finishTitle(e.key !== "Escape");
@@ -230,6 +256,14 @@ export class ScriveningsView {
         this.sections.get(nodeId)?.headEl.scrollIntoView({ block });
     }
 
+    /** After the on-screen keyboard has opened or closed: only what is being written has to stay visible. */
+    keepWritingVisible(): void {
+        for (const { text, headEl, isEditingTitle } of this.sections.values()) {
+            if (isEditingTitle) headEl.scrollIntoView({ block: "nearest" });
+            if (isEditingTitle || text.revealCursor()) return;
+        }
+    }
+
     editTitle(nodeId: string): void {
         this.sections.get(nodeId)?.editTitle();
     }
@@ -241,26 +275,57 @@ export class ScriveningsView {
     // ---------------------------------------------------------------- moving nodes
 
     private startDrag(start: PointerEvent, nodeId: string): void {
-        // Fingers scroll the text.
-        if (start.pointerType === "touch" || nodeId === "root" || start.ctrlKey || start.metaKey || start.shiftKey) return;
+        const extend = start.ctrlKey || start.metaKey || start.shiftKey;
+        const touch = isTouch(start);
+        const section = this.sections.get(nodeId);
+        const canMove = nodeId !== "root" && !extend;
+        if (!touch) {
+            this.host.selectNode(nodeId, extend);
+            if (!canMove) return;
+        }
+        // A finger that moves at once scrolls; the browser then cancels the press.
+        let state: "waiting" | "ready" | "scrolling" = touch ? "waiting" : "ready";
+        const win = this.el.win;
+        const pickUp =
+            touch && canMove
+                ? win.setTimeout(() => {
+                      state = "ready";
+                      this.host.selectNode(nodeId, false);
+                      section?.setPickedUp(true);
+                  }, PICK_UP_MS)
+                : 0;
         const column = this.order.find(({ id }) => id === nodeId)?.column;
         let label: HTMLElement | null = null;
         let drop: SectionDrop | null = null;
         this.host.trackPointer(start, {
             move: (e) => {
-                const distance = Math.max(Math.abs(e.clientX - start.clientX), Math.abs(e.clientY - start.clientY));
+                const distance = pressDistance(e, start);
+                if (state !== "ready") {
+                    if (distance > TAP_THRESHOLD) {
+                        state = "scrolling";
+                        win.clearTimeout(pickUp);
+                    }
+                    return;
+                }
                 if (!label) {
                     if (distance <= DRAG_THRESHOLD) return;
                     label = this.el.createDiv({ cls: "mindmap-drag-label", text: linkDisplayText(this.host.getTitle(nodeId)) });
                 }
-                label.setCssProps({ left: `${e.clientX + 12}px`, top: `${e.clientY + 8}px` });
                 const pane = this.el.getBoundingClientRect();
                 if (e.clientY < pane.top + SCROLL_EDGE) this.el.scrollTop -= 14;
                 else if (e.clientY > pane.bottom - SCROLL_EDGE) this.el.scrollTop += 14;
+                // Relative to the page: whether `fixed` means the window here differs between browsers.
+                label.setCssProps({
+                    left: `${e.clientX - pane.left + 12}px`,
+                    top: `${e.clientY - pane.top + this.el.scrollTop + 8}px`,
+                });
                 drop = this.findDrop(e.clientX, e.clientY, this.host.nodesToDrag(nodeId), column);
                 this.showDrop(drop);
             },
             end: (e) => {
+                win.clearTimeout(pickUp);
+                section?.setPickedUp(false);
+                if (e && state === "waiting") this.host.selectNode(nodeId, extend);
                 label?.remove();
                 this.showDrop(null);
                 if (label && e && drop) this.host.dropNodes(nodeId, drop);

@@ -38,7 +38,7 @@ Right-click a node and pick a color to make important nodes stand out.
 - **Note integration** — Link existing notes to a node, or turn a node into a new note
 - **Markdown** — Turn the list in a note into a mind map, and export a mind map as a list
 - **Keyboard** — Edit without leaving the keyboard, and change the hotkeys in the settings
-- **Mouse and tablet** — Drag and drop, a right-click menu, and long-press on tablets
+- **Mouse and tablet** — Drag and drop and a right-click menu. On tablets: hold for the menu, double-tap to edit, and pinch to zoom
 
 ## Default hotkeys
 
@@ -156,7 +156,7 @@ Your support helps updates faster.
 - **노트 연동** — 이미 있는 노트를 노드에 연결하거나, 노드를 새 노트로 만들기
 - **마크다운** — 노트의 목록을 마인드맵으로 바꾸고, 마인드맵을 목록으로 내보내기
 - **키보드** — 손을 떼지 않고 편집하고, 단축키는 설정에서 변경
-- **마우스와 태블릿** — 끌어서 옮기기, 오른쪽 클릭 메뉴, 태블릿에서는 길게 누르기
+- **마우스와 태블릿** — 끌어서 옮기기, 오른쪽 클릭 메뉴. 태블릿에서는 길게 눌러 메뉴 열기, 두 번 탭해 고치기, 두 손가락으로 확대·축소하기
 
 ## 기본 단축키
 

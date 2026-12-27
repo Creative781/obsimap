@@ -1,3 +1,5 @@
+import { Platform } from "obsidian";
+
 /** Hotkeys are stored as text such as "Ctrl+Shift+N"; Ctrl also stands for Cmd. */
 
 type KeyInput = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey">;
@@ -10,6 +12,16 @@ export function mainKey(e: Pick<KeyboardEvent, "key" | "code">): string {
         if (letter) return letter[1];
     }
     return e.key.length === 1 ? e.key.toUpperCase() : e.key;
+}
+
+/**
+ * Returns a check whether a key pressed in a field belongs to the input method (Korean, Japanese, …).
+ * On iPads the Enter that finishes a character arrives just after the composition has ended.
+ */
+export function watchComposition(input: HTMLElement): (e: KeyboardEvent) => boolean {
+    let endedAt = 0;
+    input.addEventListener("compositionend", () => (endedAt = Date.now()));
+    return (e) => e.isComposing || (Platform.isMobile && Date.now() - endedAt < 30);
 }
 
 function modifiersOf(e: KeyInput): string[] {

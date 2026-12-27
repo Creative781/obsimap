@@ -1,7 +1,7 @@
 import { createApp, fileContent, flush, node, press, show, typeText } from "./helpers.mjs";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { Menu, modals } from "obsidian";
+import { Menu, modals, Platform } from "obsidian";
 import { parseMindMapFile } from "../src/core/format.ts";
 import MindMapPlugin from "../src/core/main.ts";
 
@@ -13,6 +13,7 @@ const setup = async (root, settings) => {
     return { ...current, view };
 };
 afterEach(async () => {
+    Platform.isMobile = false;
     for (const view of current.app.views) await view.close();
 });
 const tree = (view) => show(view.mindMapData.root);
@@ -643,4 +644,146 @@ test("the plugin starts without Obsidian's internal embed registry", async () =>
     await plugin.onload();
     console.error = error;
     assert.ok(plugin.commands["toggle-scrivenings"]);
+});
+
+/** Sends one step of a finger. */
+const finger = (target, type, x, y, pointerId = 1) =>
+    target.dispatchEvent(Object.assign(new window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y }), { pointerId, pointerType: "touch", isPrimary: pointerId === 1 }));
+const setupTouch = async (...args) => {
+    Platform.isMobile = true;
+    const result = await setup(...args);
+    return { ...result, rect: (id) => result.view.contentEl.querySelector(`.mindmap-svg [data-node-id="${id}"] > .mindmap-node-rect`) };
+};
+
+test("touch: swiping on the map does not open the sidebars of Obsidian, in the scrivenings view it does", async () => {
+    const { view } = await setupTouch(node("root", "R"));
+    const isProtected = () => view.svgContainerEl.dataset.ignoreSwipe === "true";
+    assert.ok(isProtected());
+    view.toggleScrivenings();
+    assert.ok(!isProtected());
+    view.toggleScrivenings();
+    assert.ok(isProtected());
+});
+
+test("touch: two fingers zoom around their center and never move a node", async () => {
+    const { view, rect } = await setupTouch(node("root", "R", node("a", "a"), node("b", "b")));
+    const before = view.clientToMap(100, 100);
+    finger(rect("a"), "pointerdown", 80, 100, 1);
+    finger(rect("a"), "pointerdown", 120, 100, 2);
+    finger(window, "pointermove", 60, 100, 1);
+    finger(window, "pointermove", 140, 100, 2);
+    assert.ok(Math.abs(view.zoom - 2) < 0.001);
+    const after = view.clientToMap(100, 100);
+    assert.ok(Math.hypot(after.x - before.x, after.y - before.y) < 0.001);
+    finger(window, "pointerup", 60, 100, 1);
+    finger(window, "pointerup", 140, 100, 2);
+    assert.equal(tree(view), "R(a,b)");
+    // The next single finger moves the map again.
+    const { panX } = view;
+    finger(view.svg, "pointerdown", 0, 0, 1);
+    finger(window, "pointermove", 30, 0, 1);
+    finger(window, "pointerup", 30, 0, 1);
+    assert.deepEqual([view.panX - panX, view.zoom], [30, 2]);
+});
+
+test("touch: a double tap edits a title, slow or distant taps do not", async () => {
+    const { view, rect } = await setupTouch(node("root", "R", node("a", "a"), node("b", "b")));
+    const tap = (id, x = 0) => {
+        finger(rect(id), "pointerdown", x, 0);
+        finger(window, "pointerup", x, 0);
+    };
+    const editing = () => view.contentEl.querySelector(".mindmap-edit-input") !== null;
+    tap("a");
+    tap("b");
+    tap("b", 200);
+    assert.ok(!editing());
+    tap("b", 205);
+    assert.ok(editing());
+});
+
+test("touch: the map can be moved on an opened text; long texts scroll instead", async () => {
+    const { view } = await setupTouch(node("root", "R", { ...node("a", "a"), note: "text", expanded: true }));
+    await flush();
+    const card = view.contentEl.querySelector(".mindmap-node-body");
+    const drag = (dx, dy) => {
+        const { panX, panY } = view;
+        finger(card, "pointerdown", 0, 0);
+        finger(window, "pointermove", dx / 2, dy / 2);
+        finger(window, "pointermove", dx, dy);
+        finger(window, "pointerup", dx, dy);
+        return view.panX !== panX || view.panY !== panY;
+    };
+    assert.ok(drag(0, 60));
+    card.classList.add("is-scrollable");
+    assert.ok(!drag(0, 60));
+    assert.ok(drag(60, 0));
+});
+
+test("touch: when the browser scrolls the map to show the cursor, the map moves instead of leaving the screen", async () => {
+    const { view } = await setupTouch(node("root", "R", { ...node("a", "a"), note: "text", expanded: true }));
+    const pane = view.svgContainerEl;
+    const { panX, panY } = view;
+    pane.scrollLeft = 30;
+    pane.scrollTop = 400;
+    pane.dispatchEvent(new window.Event("scroll"));
+    assert.deepEqual([pane.scrollLeft, pane.scrollTop], [0, 0]);
+    assert.deepEqual([view.panX, view.panY], [panX - 30, panY - 400]);
+});
+
+test("touch: a memo that the keyboard would cover moves up before it is written, others stay where they are", async () => {
+    const { view, rect } = await setupTouch(node("root", "R", node("a", "a"), node("b", "b")));
+    view.svgContainerEl.getBoundingClientRect = () => ({ left: 0, top: 10, right: 800, bottom: 610, width: 800, height: 600 });
+    const write = (id, top) => {
+        rect(id).getBoundingClientRect = () => ({ left: 0, top, width: 200, height: 40 });
+        const { panY } = view;
+        view.textHost.startMemo(id);
+        return view.panY - panY;
+    };
+    assert.equal(write("a", 510), -476);
+    assert.equal(write("b", 40), 0);
+});
+
+test("touch: undo and redo have buttons, also while a node is being named", async () => {
+    const { view } = await setupTouch(node("root", "R"));
+    const buttons = [...view.contentEl.querySelectorAll(".toolbar-buttons > .mindmap-control-btn")].slice(-2);
+    view.addChildNode("root");
+    view.contentEl.querySelector(".mindmap-edit-input").value = "new";
+    buttons[0].click();
+    assert.equal(tree(view), "R");
+    buttons[1].click();
+    assert.equal(tree(view), "R(new)");
+});
+
+test("touch: in the scrivenings view a title is moved after holding it; a quick swipe changes nothing", async () => {
+    const { view } = await setupTouch(node("root", "R", node("a", "a"), node("b", "b")));
+    view.selectOnly("a");
+    view.toggleScrivenings();
+    const title = view.contentEl.querySelector('.mindmap-section-title[data-node-id="b"]');
+    view.scrivenings.findDrop = () => ({ targetId: "a", mode: "above" });
+    const move = async (hold) => {
+        finger(title, "pointerdown", 0, 0);
+        await new Promise((resolve) => setTimeout(resolve, hold));
+        finger(window, "pointermove", 0, 40);
+        finger(window, "pointermove", 0, 80);
+        finger(window, "pointerup", 0, 80);
+    };
+    await move(0);
+    assert.deepEqual([tree(view), view.selectedNodeId], ["R(a,b)", "a"]);
+    await move(400);
+    assert.deepEqual([tree(view), view.selectedNodeId], ["R(b,a)", "b"]);
+    finger(view.contentEl.querySelector('.mindmap-section-title[data-node-id="a"]'), "pointerdown", 0, 0);
+    finger(window, "pointerup", 0, 0);
+    assert.equal(view.selectedNodeId, "a");
+});
+
+test("touch: Enter right after a composition only finishes the character", async () => {
+    const { view } = await setupTouch(node("root", "R", node("a", "a")));
+    view.editNode("a");
+    const input = view.contentEl.querySelector(".mindmap-edit-input");
+    input.dispatchEvent(new window.Event("compositionend", { bubbles: true }));
+    typeText(view, "日本");
+    assert.ok(view.contentEl.querySelector(".mindmap-edit-input"));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    typeText(view, "日本");
+    assert.equal(tree(view), "R(日本)");
 });

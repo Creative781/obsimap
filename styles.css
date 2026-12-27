@@ -53,6 +53,20 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     position: relative;
 }
 
+/* Browsers scroll even hidden overflow to show the cursor, and would move the map off the screen */
+.workspace-leaf-content .mind-map-view.view-content,
+.mind-map-view .mindmap-svg-container {
+    overflow: clip;
+}
+
+/*
+ * On iPads the safe area includes the on-screen keyboard while it is open. Obsidian already makes the whole
+ * window lower then, so its usual padding would subtract the keyboard twice and leave no room for the map.
+ */
+.workspace-leaf-content .mind-map-view.view-content {
+    padding-bottom: max(calc(var(--safe-area-inset-bottom, 0px) - var(--keyboard-height, 0px)), 32px);
+}
+
 /* Floating Controls - Premium Collapsible Design */
 .mindmap-controls-floating {
     position: absolute;
@@ -119,14 +133,40 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     transition: all 0.2s ease;
 }
 
-.mindmap-control-btn:hover {
-    background-color: var(--background-modifier-hover);
-    color: var(--text-normal);
-    transform: translateY(-1px);
+@media (hover: hover) {
+    .mindmap-control-btn:hover {
+        background-color: var(--background-modifier-hover);
+        color: var(--text-normal);
+        transform: translateY(-1px);
+    }
 }
 
 .mindmap-control-btn:active {
     transform: translateY(0);
+}
+
+/* Phones and tablets: larger buttons, in several rows when there is little room */
+.is-mobile .mindmap-controls-floating {
+    width: max-content;
+    max-width: calc(100% - 40px);
+    transition: none;
+}
+
+.is-mobile .mindmap-controls-floating.is-collapsed {
+    max-width: 58px;
+}
+
+.is-mobile .mindmap-controls-floating:not(.is-collapsed) .toolbar-buttons {
+    flex-wrap: wrap;
+}
+
+.is-mobile .mindmap-control-btn {
+    width: 44px;
+    height: 44px;
+}
+
+.mindmap-file-input {
+    display: none;
 }
 
 .mindmap-svg {
@@ -221,9 +261,11 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     transition: all 0.2s ease;
 }
 
-.mindmap-node-toggle:hover {
-    fill: var(--interactive-accent);
-    stroke: var(--interactive-accent);
+@media (hover: hover) {
+    .mindmap-node-toggle:hover {
+        fill: var(--interactive-accent);
+        stroke: var(--interactive-accent);
+    }
 }
 
 .mindmap-node-toggle-hit {
@@ -239,8 +281,10 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     transition: all 0.2s ease;
 }
 
-.mindmap-node-toggle:hover+.mindmap-node-toggle-symbol {
-    fill: var(--text-on-accent);
+@media (hover: hover) {
+    .mindmap-node-toggle:hover+.mindmap-node-toggle-symbol {
+        fill: var(--text-on-accent);
+    }
 }
 
 .mindmap-node-text {
@@ -295,8 +339,10 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     fill: var(--text-normal);
 }
 
-.theme-dark .theme-default .mindmap-node-rect:hover {
-    stroke: var(--text-normal);
+@media (hover: hover) {
+    .theme-dark .theme-default .mindmap-node-rect:hover {
+        stroke: var(--text-normal);
+    }
 }
 
 .theme-dark .theme-default .mindmap-node-rect.is-selected {
@@ -485,10 +531,15 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     vertical-align: -1px;
 }
 
-/* Base Interactions */
-.mindmap-node-rect:hover {
-    stroke-width: 4;
+/* Base Interactions. On touch screens the last touched element would keep its hover style. */
+.mindmap-node-rect {
     cursor: pointer;
+}
+
+@media (hover: hover) {
+    .mindmap-node-rect:hover {
+        stroke-width: 4;
+    }
 }
 
 /* Title field, placed exactly over the node; its size follows the zoom of the map */
@@ -542,9 +593,14 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     transition: opacity 0.1s ease-in-out;
 }
 
-.is-mobile .is-selected ~ .mindmap-node-icon.is-hint,
-[data-node-id]:hover > .mindmap-node-icon.is-hint {
+.is-mobile .is-selected ~ .mindmap-node-icon.is-hint {
     opacity: 0.6;
+}
+
+@media (hover: hover) {
+    [data-node-id]:hover > .mindmap-node-icon.is-hint {
+        opacity: 0.6;
+    }
 }
 
 /* Half of the icon and its gap, so that both are centered like in nodes with a text */
@@ -552,18 +608,25 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     transition: transform 0.1s ease-in-out;
 }
 
-.is-mobile .has-hint > .is-selected ~ .mindmap-node-text,
-.has-hint:hover > .mindmap-node-text {
+.is-mobile .has-hint > .is-selected ~ .mindmap-node-text {
     transform: translateX(10px);
+}
+
+@media (hover: hover) {
+    .has-hint:hover > .mindmap-node-text {
+        transform: translateX(10px);
+    }
 }
 
 .mindmap-memo-hit {
     cursor: pointer;
 }
 
-.mindmap-node-rect:not(.is-selected) ~ .mindmap-memo-hit:hover + .mindmap-node-icon {
-    stroke: var(--text-normal);
-    opacity: 1;
+@media (hover: hover) {
+    .mindmap-node-rect:not(.is-selected) ~ .mindmap-memo-hit:hover + .mindmap-node-icon {
+        stroke: var(--text-normal);
+        opacity: 1;
+    }
 }
 
 /* A tap must not hit an icon that is not visible yet */
@@ -577,9 +640,14 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     transition: opacity 0.1s ease-in-out;
 }
 
-[data-node-id]:hover > .mindmap-open-button,
 .is-mobile .mindmap-open-button {
     opacity: 1;
+}
+
+@media (hover: hover) {
+    [data-node-id]:hover > .mindmap-open-button {
+        opacity: 1;
+    }
 }
 
 .is-editing > .mindmap-open-button {
@@ -594,8 +662,10 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     stroke-linejoin: round;
 }
 
-.mindmap-open-button:hover > .mindmap-open-icon {
-    stroke: var(--text-normal);
+@media (hover: hover) {
+    .mindmap-open-button:hover > .mindmap-open-icon {
+        stroke: var(--text-normal);
+    }
 }
 
 .is-selected ~ .mindmap-open-button > .mindmap-open-icon {
@@ -632,7 +702,8 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     max-height: var(--mindmap-memo-height, 420px);
     overflow-y: auto;
     overscroll-behavior: contain;
-    touch-action: pan-y;
+    /* Fingers move the map here too, except on texts that are long enough to scroll */
+    touch-action: none;
     padding: 12px 18px 14px;
     /* The frame of the node below stays visible around the text */
     border: 2px solid transparent;
@@ -640,6 +711,11 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     border-radius: 0 0 20px 20px;
     background-color: var(--background-primary);
     background-clip: padding-box;
+}
+
+.mindmap-cards .mindmap-node-body.is-scrollable,
+.mindmap-cards textarea.mindmap-text-input {
+    touch-action: pan-y;
 }
 
 .mindmap-text-block {
@@ -723,6 +799,14 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     overflow-y: auto;
 }
 
+/* Invisible copy of the field that shows how high the text is up to the cursor */
+.mind-map-view .mindmap-text-input.mindmap-cursor-probe {
+    position: absolute;
+    visibility: hidden;
+    height: 0;
+    min-height: 0;
+}
+
 /* Below 16px, iOS zooms the page when the field gets the focus. */
 .is-mobile .mind-map-view textarea.mindmap-text-input {
     font-size: 16px;
@@ -772,6 +856,10 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     /* Takes no room, so that the topic is exactly in the middle */
     .is-split > .mindmap-section > .mindmap-section-head > .mindmap-section-button {
         margin-right: -28px;
+    }
+
+    .is-mobile .is-split > .mindmap-section > .mindmap-section-head > .mindmap-section-button {
+        margin-right: -37px;
     }
 
     .is-split > .mindmap-columns {
@@ -850,8 +938,10 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     font-weight: 500;
 }
 
-.mindmap-section-title:hover {
-    border-color: var(--text-muted);
+@media (hover: hover) {
+    .mindmap-section-title:hover {
+        border-color: var(--text-muted);
+    }
 }
 
 .is-selected > .mindmap-section-title,
@@ -871,8 +961,16 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     color: #111111;
 }
 
+/* Picked up by holding a finger on it, ready to be moved */
+.is-picked-up > .mindmap-section-title {
+    transform: scale(1.04);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+}
+
 /* Linked notes have the same icon as in the map */
 .mindmap-section-link-icon {
+    /* Redrawn with the title, so a finger must never press the icon itself */
+    pointer-events: none;
     display: inline-flex;
     margin-right: 6px;
     vertical-align: -2px;
@@ -914,13 +1012,24 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
     --icon-size: 14px;
 }
 
-.mindmap-section-button:hover {
-    color: var(--text-normal);
-}
-
-.mindmap-section-head:hover > .mindmap-section-button,
 .is-mobile .is-selected > .mindmap-section-button {
     opacity: 1;
+}
+
+/* Same place, but large enough for a finger */
+.is-mobile .mindmap-section-button {
+    padding: 13px;
+    margin: -9px;
+}
+
+@media (hover: hover) {
+    .mindmap-section-button:hover {
+        color: var(--text-normal);
+    }
+
+    .mindmap-section-head:hover > .mindmap-section-button {
+        opacity: 1;
+    }
 }
 
 /* Edges from a node to its children; indentation, color and width show the level */
@@ -1025,7 +1134,7 @@ body .tree-item-self[data-path$=".mindmap"] .tree-item-icon::before {
 }
 
 .mindmap-drag-label {
-    position: fixed;
+    position: absolute;
     max-width: 260px;
     padding: 3px 12px;
     overflow: hidden;
