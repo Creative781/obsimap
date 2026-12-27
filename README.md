@@ -31,6 +31,10 @@ Import outlines from Scrivener and other outliners as mind maps, and export mind
 
 Right-click a node and pick a color to make important nodes stand out.
 
+### Easier to use on the iPad
+
+Zoom and move the map with two fingers, and double-tap a title to edit it. The map stays visible above the on-screen keyboard while you write, and the menu has buttons for undo and redo.
+
 ## Basics
 
 - **Mind map editing** — Create, collapse, and reorder nodes, select several at once, undo and redo
@@ -96,6 +100,12 @@ MIT
 
 Your support helps updates faster.
 
+- ☑ **Easier to use on the iPad** (1.5.2, 2026-12-27)
+  - **Two-finger zoom** — Pinch to zoom and move the map, also on top of opened memos. Moving the map sideways no longer opens the sidebars.
+  - **Writing with the on-screen keyboard** — The memo you are writing in stays visible above the keyboard, and a tap puts the cursor right where you touched the text.
+  - **Undo and redo buttons** — Both are in the menu, so you no longer need a keyboard for them.
+  - **Reordering in the scrivenings view** — Hold a title for a moment, then drag it to its new place.
+  - **Easier to tap** — Icons and buttons have larger touch areas, double taps work reliably, and tapping a shortened title shows all of it.
 - ☑ **Simpler nodes** (1.5.0, 2026-12-23)
   - **One icon per node** — The icon before the title opens and closes the content: a page for linked notes, lines for memos. The round button on the edge of the node is gone.
   - **Close with `Esc`** — Press `Esc` while reading or writing to go back to the closed node.
@@ -148,6 +158,10 @@ Your support helps updates faster.
 ### 노드에 색 입히기
 
 노드를 오른쪽 클릭해 색을 고르면 중요한 노드가 눈에 띕니다.
+
+### 아이패드에서 더 편하게
+
+두 손가락으로 맵을 확대하고 움직이며, 제목을 두 번 탭해 고칩니다. 글을 쓰는 동안 맵이 키보드 위에 그대로 보이고, 메뉴에 실행 취소와 다시 실행 버튼이 있습니다.
 
 ## 기본 기능
 
@@ -213,6 +227,12 @@ MIT
 
 여러분의 후원이 업데이트를 더 빠르게 하는 데 도움이 됩니다.
 
+- ☑ **아이패드에서 더 편하게** (1.5.2, 2026-12-27)
+  - **두 손가락으로 확대** — 두 손가락으로 맵을 확대하고 움직입니다. 펼친 메모 위에서도 됩니다. 맵을 옆으로 밀 때 사이드바가 열리지 않습니다.
+  - **화면 키보드로 글쓰기** — 쓰고 있는 메모가 키보드 위에 계속 보이고, 글을 탭하면 바로 그 자리에 커서가 놓입니다.
+  - **실행 취소와 다시 실행 버튼** — 메뉴에 버튼이 있어 키보드 없이도 되돌릴 수 있습니다.
+  - **스크리브닝 보기에서 순서 바꾸기** — 제목을 잠깐 누르고 있다가 끌어서 옮깁니다.
+  - **누르기 쉬운 화면** — 아이콘과 버튼의 터치 영역을 넓혔고, 두 번 탭하기가 안정적입니다. 줄여진 제목을 탭하면 전체가 보입니다.
 - ☑ **더 단순해진 노드** (1.5.0, 2026-12-23)
   - **노드마다 아이콘 하나** — 제목 앞 아이콘으로 내용을 펼치고 접습니다. 연결된 노트는 문서 모양, 메모는 줄 모양입니다. 노드 가장자리에 있던 동그란 버튼은 없앴습니다.
   - **`Esc`로 닫기** — 내용을 읽거나 쓰다가 `Esc`를 누르면 접힌 노드로 돌아갑니다.
