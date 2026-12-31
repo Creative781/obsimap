@@ -7,6 +7,10 @@ An Obsidian plugin for laying out your thoughts as a mind map, writing inside it
 
 ## New features
 
+### Math in node titles
+
+Press `Shift + Enter` to edit a title. Write `Energy $E=mc^2$` for inline math or `$$\sum_{i=1}^n x_i$$` for larger symbols and limits. Press `Enter` to see the formula. Titles with math expand to fit the whole expression, even when it exceeds the title length setting. Editing shows the original LaTeX.
+
 ### Write long texts inside nodes (memos)
 
 Open a node as a card and write as much as you like, with line breaks, headings, lists, and other Markdown. Opening a node that links to a note shows the content of that note. Click the icon before the title or press `Ctrl + E` to open a node, and `Esc` to close it. `Ctrl + Shift + E` opens or closes all of them. Double-click the content of a linked note to open the note itself.

@@ -118,3 +118,12 @@ export class TextFileView extends Component {
         this.setViewData(data, false);
     }
 }
+
+export const typeset = [];
+export async function loadMathJax() {}
+export async function finishRenderMath() {}
+export function renderMath(source) {
+    typeset.push(source);
+    if (source === "bad") throw new Error("Invalid formula");
+    return createSpan({ cls: "math", text: source });
+}

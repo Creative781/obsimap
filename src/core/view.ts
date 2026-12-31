@@ -62,6 +62,7 @@ interface EditSession {
 interface NodeElements {
     group: SVGGElement;
     rect: SVGRectElement;
+    titleHeight: number;
 }
 
 const LONG_PRESS_MS = 500;
@@ -148,6 +149,7 @@ export class MindMapView extends TextFileView {
 
     private dropTarget: DropTarget | null = null;
     private dropIndicatorEl: SVGElement | null = null;
+    private mathRedrawPending = false;
     private cancelPointerAction: (() => void) | null = null;
     private lastMenuOpenedAt = 0;
     private tooltipEl: HTMLElement | null = null;
@@ -380,6 +382,8 @@ export class MindMapView extends TextFileView {
         // Moving the tab to a popout window changes the window that receives key events.
         this.register(this.containerEl.onWindowMigrated((win) => this.attachWindowListeners(win)));
         this.register(() => {
+            this.mathRedrawPending = false;
+            this.painter.reset();
             this.detachWindowListeners?.();
             this.cancelPointerAction?.();
             this.hideTooltip();
@@ -922,6 +926,7 @@ export class MindMapView extends TextFileView {
             if (!this.scrivenings) this.toggleMemo(nodeId, false);
         },
         openLinkedNote: (nodeId) => void this.openLinkedNote(nodeId),
+        mathTitles: this.painter.math,
         getTitle: (nodeId) => findNodeById(this.root, nodeId)?.text ?? "",
         commitTitle: (nodeId, title) => this.commitTitle(nodeId, title),
         cancelTitle: () => {
@@ -1098,8 +1103,8 @@ export class MindMapView extends TextFileView {
     /** The on-screen keyboard leaves little room: the card that is being written in gets lower to fit above it. */
     private fitWritingCard(): void {
         const pane = this.svgContainerEl?.clientHeight ?? 0;
-        const room = Math.max(MIN_MEMO_HEIGHT, (pane - 2 * VIEW_PADDING) / this.zoom - NODE_HEIGHT);
-        for (const card of this.cards.values()) {
+        for (const [id, card] of this.cards) {
+            const room = Math.max(MIN_MEMO_HEIGHT, (pane - 2 * VIEW_PADDING) / this.zoom - this.titleHeightById(id));
             const isLow = Platform.isMobile && pane > 0 && card.isEditing && room < this.settings.memoMaxHeight;
             const height = isLow ? `${Math.floor(room)}px` : "";
             if (card.el.style.getPropertyValue("--mindmap-memo-height") === height) continue;
@@ -1115,13 +1120,17 @@ export class MindMapView extends TextFileView {
         }
     }
 
+    private titleHeightById(id: string): number {
+        return this.nodeElements.get(id)?.titleHeight ?? NODE_HEIGHT;
+    }
+
     /** Before the on-screen keyboard opens: a memo that it would cover moves to the top of the map. */
     private moveAboveKeyboard(nodeId: string): void {
         const pane = this.svgContainerEl?.getBoundingClientRect();
         const node = this.nodeElements.get(nodeId)?.rect.getBoundingClientRect();
         if (!pane || !node) return;
         const top = node.top - pane.top;
-        const height = Math.max(node.height, (NODE_HEIGHT + MIN_MEMO_HEIGHT) * this.zoom);
+        const height = Math.max(node.height, (this.titleHeightById(nodeId) + MIN_MEMO_HEIGHT) * this.zoom);
         if (top <= VIEW_PADDING || top + height <= pane.height * FREE_ABOVE_KEYBOARD) return;
         this.panY += VIEW_PADDING - top;
         this.updateTransform();
@@ -1161,7 +1170,7 @@ export class MindMapView extends TextFileView {
             if (!node) continue;
             card.el.setCssStyles({
                 left: `${node.x ?? 0}px`,
-                top: `${(node.y ?? 0) + NODE_HEIGHT}px`,
+                top: `${(node.y ?? 0) + this.painter.titleHeight(node)}px`,
                 width: `${this.sizeOf(node).width}px`,
             });
         }
@@ -1173,7 +1182,7 @@ export class MindMapView extends TextFileView {
         this.markScrollableCards();
         const fits = Array.from(this.cards).every(([id, card]) => {
             const drawn = Number(this.nodeElements.get(id)?.rect.getAttribute("height"));
-            return drawn === NODE_HEIGHT + card.el.offsetHeight;
+            return drawn === this.titleHeightById(id) + card.el.offsetHeight;
         });
         if (fits || this.scrivenings) return;
         // Wait for the end of a drag; its last step redraws the map.
@@ -1494,14 +1503,14 @@ export class MindMapView extends TextFileView {
         const scale = fontSize / TITLE_FONT_SIZE;
         const room = (growsLeft ? right : pane.width - left) - EDITOR_MARGIN;
         const width = Math.max(node.width, Math.min(this.painter.typedWidth(session.input.value) * scale, room));
-        const height = NODE_HEIGHT * scale;
+        const height = elements.titleHeight * scale;
         // The border of a node is drawn half outside of its box.
         const outside = scale;
         const radius = `${Number(elements.rect.getAttribute("rx")) * scale + outside}px`;
         const isOpen = this.cards.has(session.nodeId);
         session.input.setCssStyles({
             left: `${(growsLeft ? right - width : left) - outside}px`,
-            top: `${node.top - pane.top + (NODE_HEIGHT * this.zoom - height) / 2 - outside}px`,
+            top: `${node.top - pane.top + (elements.titleHeight * this.zoom - height) / 2 - outside}px`,
             width: `${width + 2 * outside}px`,
             height: `${height + 2 * outside}px`,
             padding: `0 ${8 * scale}px`,
@@ -1870,6 +1879,7 @@ export class MindMapView extends TextFileView {
             win.removeEventListener("pointercancel", onCancel);
             this.cancelPointerAction = null;
             handlers.end(e);
+            if (this.mathRedrawPending) this.render();
         };
         const onUp = (e: PointerEvent) => {
             if (e.pointerId !== start.pointerId) return;
@@ -2191,6 +2201,7 @@ export class MindMapView extends TextFileView {
     private render(): void {
         const g = this.g;
         if (!g) return;
+        this.mathRedrawPending = false;
         this.hideTooltip();
         this.cancelPointerAction?.();
         this.svgContainerEl?.classList.toggle("is-unreadable", this.isUnreadable);
@@ -2201,6 +2212,14 @@ export class MindMapView extends TextFileView {
             this.closeTexts();
             return;
         }
+        this.painter.math.prepare(this.root, g.ownerDocument, !!this.scrivenings, () => {
+            if (this.cancelPointerAction) {
+                this.mathRedrawPending = true;
+                return;
+            }
+            this.render();
+            if (!this.scrivenings) this.ensureNodeInView(this.selectedNodeId);
+        });
         if (!this.scrivenings) this.syncCards();
         const sizes = new Map<MindMapNode, NodeSize>();
         this.branchSides = layoutTree(this.root, this.isRadial, (node) => {
@@ -2235,7 +2254,7 @@ export class MindMapView extends TextFileView {
         this.drawMemoButton(group, node, size.width);
         if (node.expanded && parseWikiLink(node.text)) this.drawOpenButton(group, node, size.width);
         rect.classList.toggle("is-selected", this.selectedNodeIds.has(node.id));
-        this.nodeElements.set(node.id, { group, rect });
+        this.nodeElements.set(node.id, { group, rect, titleHeight: this.painter.titleHeight(node) });
 
         if (!node.collapsed) for (const child of node.children) this.drawNodes(g, child);
     }
@@ -2246,7 +2265,7 @@ export class MindMapView extends TextFileView {
         const hasIcon = this.painter.hasIcon(node);
         // Fingers get the full height of the title and the free space before the icon.
         const before = Platform.isMobile ? (hasIcon ? 18 : 10) : ICON_GAP;
-        const above = Platform.isMobile ? (NODE_HEIGHT - ICON_SIZE) / 2 : ICON_GAP;
+        const above = Platform.isMobile ? (this.painter.titleHeight(node) - ICON_SIZE) / 2 : ICON_GAP;
         const hint = hasIcon ? [] : ["is-hint"];
         icon.classList.add(...hint);
         group.classList.toggle("has-hint", hint.length > 0);
@@ -2272,13 +2291,13 @@ export class MindMapView extends TextFileView {
         const x = this.painter.linkTitleEnd(node, width) + ICON_GAP;
         const button = group.createSvg("g", {
             cls: "mindmap-open-button",
-            attr: { transform: `translate(${x}, ${(NODE_HEIGHT - ICON_SIZE) / 2})` },
+            attr: { transform: `translate(${x}, ${(this.painter.titleHeight(node) - ICON_SIZE) / 2})` },
         });
         button.createSvg("path", {
             cls: "mindmap-open-icon",
             attr: { d: OPEN_NOTE_PATH, transform: `scale(${ICON_SIZE / 24})` },
         });
-        const [around, above] = Platform.isMobile ? [12, (NODE_HEIGHT - ICON_SIZE) / 2] : [5, 5];
+        const [around, above] = Platform.isMobile ? [12, (this.painter.titleHeight(node) - ICON_SIZE) / 2] : [5, 5];
         button.createSvg("rect", {
             cls: "mindmap-open-hit",
             attr: { x: 1 - around, y: 1 - above, width: ICON_SIZE + 2 * around, height: ICON_SIZE + 2 * above, fill: "white", "fill-opacity": 0, "aria-label": "Open note" },
@@ -2291,7 +2310,7 @@ export class MindMapView extends TextFileView {
         if (!card) return size;
         // Room for the button after a long title; twice, because the title is centered.
         const titleWidth = size.width + (parseWikiLink(node.text) ? 2 * (ICON_SIZE + ICON_GAP) : 0);
-        return { width: Math.max(titleWidth, this.settings.memoWidth), height: NODE_HEIGHT + card.el.offsetHeight };
+        return { width: Math.max(titleWidth, this.settings.memoWidth), height: size.height + card.el.offsetHeight };
     }
 
     // ---------------------------------------------------------------- tooltip
