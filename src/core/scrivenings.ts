@@ -2,6 +2,7 @@ import { setIcon, setTooltip } from "obsidian";
 import type { MindMapNode } from "../shared/types";
 import { watchComposition } from "./hotkeys";
 import { linkDisplayText, parseWikiLink } from "./links";
+import type { MathTitles } from "./math-titles";
 import { fitHeight, NodeText, type NodeTextHost } from "./node-text";
 import { isTouch, onDoublePress, pressDistance } from "./touch";
 import { ensureRootChildSides, findNodeById } from "./tree";
@@ -23,6 +24,7 @@ export interface SectionDrop {
 }
 
 export interface ScriveningsHost extends NodeTextHost {
+    mathTitles: MathTitles;
     getTitle(nodeId: string): string;
     commitTitle(nodeId: string, title: string): void;
     cancelTitle(nodeId: string): void;
@@ -94,7 +96,9 @@ class Section {
         }
         this.titleEl.setAttribute("role", "heading");
         this.titleEl.setAttribute("aria-level", String(level));
-        this.titleEl.textContent = linkDisplayText(node.text) || "Untitled";
+        const text = linkDisplayText(node.text) || "Untitled";
+        const title = this.host.mathTitles.get(text);
+        this.titleEl.replaceChildren(title ? title.el.cloneNode(true) : text);
         if (isLinked) {
             const icon = createSpan({ cls: "mindmap-section-link-icon" });
             setIcon(icon, "lucide-file-text");

@@ -24,6 +24,7 @@ export class MapEmbed extends Component {
     private painter = new MapPainter(() => this.plugin.settings);
     private previewEl: HTMLElement;
     private loadId = 0;
+    private root: MindMapNode | null = null;
 
     constructor(private plugin: MindMapPlugin, private containerEl: HTMLElement, private file: TFile) {
         super();
@@ -47,6 +48,8 @@ export class MapEmbed extends Component {
 
     onunload(): void {
         this.loadId++;
+        this.root = null;
+        this.painter.reset();
     }
 
     /** Draws again after the settings or the fonts changed. */
@@ -65,6 +68,12 @@ export class MapEmbed extends Component {
             console.error("Simple Mindmap: could not read a mind map for its preview", error);
         }
         if (id !== this.loadId) return;
+        this.root = root;
+        this.redraw();
+    }
+
+    private redraw(): void {
+        const root = this.root;
         this.previewEl.replaceChildren();
         applyTheme(this.previewEl, this.plugin.settings.theme);
         if (root) this.draw(root);
@@ -73,6 +82,7 @@ export class MapEmbed extends Component {
 
     private draw(root: MindMapNode): void {
         const { painter } = this;
+        painter.math.prepare(root, this.previewEl.ownerDocument, false, () => this.redraw());
         const sizeOf = (node: MindMapNode) => painter.sizeOf(node);
         const sides = layoutTree(root, this.plugin.settings.layoutMode === "radial", sizeOf);
         const { left, right, top, bottom } = mapBounds(root, sizeOf);

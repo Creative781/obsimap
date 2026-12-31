@@ -1,6 +1,7 @@
 import type { MindMapNode, MindMapSettings } from "../shared/types";
 import { NODE_HEIGHT, type NodeSize } from "./layout";
 import { linkDisplayText, parseWikiLink } from "./links";
+import { hasMath, MathTitles } from "./math-titles";
 import type { Side } from "./tree";
 
 /** Draws nodes and connections as SVG, for the map view and for previews in canvases and notes. */
@@ -21,6 +22,7 @@ export function applyTheme(el: HTMLElement, current: string): void {
 }
 
 export class MapPainter {
+    readonly math = new MathTitles();
     private measureContext: CanvasRenderingContext2D | null = null;
     private textWidths = new Map<string, number>();
 
@@ -30,11 +32,13 @@ export class MapPainter {
     reset(): void {
         this.measureContext = null;
         this.textWidths.clear();
+        this.math.reset();
     }
 
     isTruncated(text: string): boolean {
         const { maxNodeLength } = this.getSettings();
-        return text.length > maxNodeLength && Array.from(text).length > maxNodeLength;
+        if (text.length <= maxNodeLength || this.math.get(text) || hasMath(text)) return false;
+        return Array.from(text).length > maxNodeLength;
     }
 
     private visibleText(nodeText: string): string {
@@ -52,10 +56,16 @@ export class MapPainter {
         return this.hasIcon(node) ? ICON_SIZE + ICON_GAP : 0;
     }
 
+    titleHeight(node: MindMapNode): number {
+        if (!node.text.includes("$")) return NODE_HEIGHT;
+        const title = this.math.get(linkDisplayText(node.text));
+        return title ? Math.max(NODE_HEIGHT, title.height + 16) : NODE_HEIGHT;
+    }
+
     /** Size of a node without its memo; the width fits the text as it is really drawn. */
     sizeOf(node: MindMapNode): NodeSize {
         const width = Math.max(MIN_NODE_WIDTH, this.getTextWidth(node.text) + this.iconSpace(node) + NODE_PADDING);
-        return { width, height: NODE_HEIGHT };
+        return { width, height: this.titleHeight(node) };
     }
 
     /** Where the title of a linked node ends, in a node of the given width. */
@@ -65,6 +75,8 @@ export class MapPainter {
 
     private getTextWidth(text: string): number {
         const visible = this.visibleText(text);
+        const title = this.math.get(visible);
+        if (title) return title.width;
         let width = this.textWidths.get(visible);
         if (width === undefined) {
             width = this.measure(visible);
@@ -145,13 +157,28 @@ export class MapPainter {
             cls: "mindmap-node-rect",
             attr: { rx: radius, ry: radius, width, height },
         });
-        // Linked notes show an icon and their plain name instead of [[brackets]].
-        const label = group.createSvg("text", {
-            cls: "mindmap-node-text",
-            attr: { x: (width + this.iconSpace(node)) / 2, y: 25, "text-anchor": "middle" },
-        });
+        const text = this.visibleText(node.text);
+        const title = this.math.get(text);
+        const center = (width + this.iconSpace(node)) / 2;
+        if (title) {
+            const label = group.createSvg("foreignObject", {
+                cls: "mindmap-node-text",
+                attr: { x: center - title.width / 2, y: 0, width: title.width, height: this.titleHeight(node) },
+            });
+            const box = label.ownerDocument.createElement("div");
+            box.className = "mindmap-math-box";
+            // Reuse the measured line across redraws. Duplicates and drag ghosts need their own copy.
+            const alreadyDrawn = group.ownerSVGElement?.contains(title.el);
+            box.append(alreadyDrawn ? title.el.cloneNode(true) : title.el);
+            label.append(box);
+        } else {
+            const label = group.createSvg("text", {
+                cls: "mindmap-node-text",
+                attr: { x: center, y: 25, "text-anchor": "middle" },
+            });
+            label.textContent = text;
+        }
         if (this.hasIcon(node)) this.drawIcon(group, node, width);
-        label.textContent = this.visibleText(node.text);
         return rect;
     }
 
@@ -159,7 +186,7 @@ export class MapPainter {
     drawIcon(group: SVGGElement, node: MindMapNode, width: number): SVGPathElement {
         // Icon and title are centered together. Where the icon is only a hint, the title makes room on hover.
         const x = (width - ICON_SIZE - ICON_GAP - this.getTextWidth(node.text)) / 2;
-        const y = (NODE_HEIGHT - ICON_SIZE) / 2;
+        const y = (this.titleHeight(node) - ICON_SIZE) / 2;
         return group.createSvg("path", {
             cls: "mindmap-node-icon",
             attr: {
