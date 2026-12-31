@@ -212,7 +212,10 @@ export class MindMapView extends TextFileView {
         const draftText = draft?.input.value;
         const draftIsNew = Boolean(draft?.created);
         this.closeEditor();
-        if (clear) this.closeTexts();
+        if (clear) {
+            this.closeTexts();
+            this.painter.math.reset();
+        }
 
         this.loadedData = data;
         this.isModified = false;
@@ -231,8 +234,7 @@ export class MindMapView extends TextFileView {
         } else {
             this.dropMissingSelection();
         }
-        this.render();
-        if (clear) this.frameMap();
+        this.render(clear);
 
         const draftNode = draft && !draftIsNew ? findNodeById(this.root, draft.nodeId) : null;
         if (draftNode && draftText !== undefined) {
@@ -2154,12 +2156,11 @@ export class MindMapView extends TextFileView {
     }
 
     /** Places a map that was just opened: without empty space where it has no nodes. */
-    private frameMap(): void {
+    private frameMap(sizeOf = (node: MindMapNode) => this.sizeOf(node)): void {
         const { clientWidth: paneWidth = 0, clientHeight: paneHeight = 0 } = this.svgContainerEl ?? {};
         this.needsFraming = paneWidth === 0 || paneHeight === 0;
         if (this.needsFraming || this.isUnreadable) return;
 
-        const sizeOf = (node: MindMapNode) => this.sizeOf(node);
         const root = nodeBounds(this.root, sizeOf);
         const map = mapBounds(this.root, sizeOf);
         const middle = (start: number, end: number) => (start + end) / 2;
@@ -2198,7 +2199,7 @@ export class MindMapView extends TextFileView {
 
     // ---------------------------------------------------------------- drawing
 
-    private render(): void {
+    private render(opening = false): void {
         const g = this.g;
         if (!g) return;
         this.mathRedrawPending = false;
@@ -2212,36 +2213,43 @@ export class MindMapView extends TextFileView {
             this.closeTexts();
             return;
         }
+        if (!this.scrivenings) this.syncCards();
+        const sizes = new Map<MindMapNode, NodeSize>();
+        const sizeOf = (node: MindMapNode) => {
+            let size = sizes.get(node);
+            if (!size) sizes.set(node, (size = this.sizeOf(node)));
+            return size;
+        };
+        this.branchSides = layoutTree(this.root, this.isRadial, sizeOf);
+        if (this.scrivenings) {
+            this.scrivenings.update(this.root, this.isRadial);
+            this.scrivenings.showSelection(this.selectedNodeIds);
+        } else {
+            this.updateMemosButton();
+            this.painter.drawConnections(g, this.root, this.branchSides, sizeOf);
+            this.drawNodes(g, this.root, sizeOf);
+            this.placeCards();
+            if (opening) this.frameMap(sizeOf);
+            else this.updateTransform();
+        }
+
+        // Reframe after the first measurement only if the user hasn't navigated away.
+        const { panX, panY, zoom, selectedNodeId } = this;
         this.painter.math.prepare(this.root, g.ownerDocument, !!this.scrivenings, () => {
             if (this.cancelPointerAction) {
                 this.mathRedrawPending = true;
                 return;
             }
-            this.render();
-            if (!this.scrivenings) this.ensureNodeInView(this.selectedNodeId);
+            const untouched =
+                panX === this.panX && panY === this.panY && zoom === this.zoom && selectedNodeId === this.selectedNodeId;
+            this.render(opening && untouched);
+            if (!opening && untouched && !this.scrivenings) this.ensureNodeInView(selectedNodeId);
         });
-        if (!this.scrivenings) this.syncCards();
-        const sizes = new Map<MindMapNode, NodeSize>();
-        this.branchSides = layoutTree(this.root, this.isRadial, (node) => {
-            let size = sizes.get(node);
-            if (!size) sizes.set(node, (size = this.sizeOf(node)));
-            return size;
-        });
-        if (this.scrivenings) {
-            this.scrivenings.update(this.root, this.isRadial);
-            this.scrivenings.showSelection(this.selectedNodeIds);
-            return;
-        }
-        this.updateMemosButton();
-        this.painter.drawConnections(g, this.root, this.branchSides, (node) => this.sizeOf(node));
-        this.drawNodes(g, this.root);
-        this.placeCards();
-        this.updateTransform();
     }
 
-    private drawNodes(g: SVGGElement, node: MindMapNode): void {
+    private drawNodes(g: SVGGElement, node: MindMapNode, sizeOf: (node: MindMapNode) => NodeSize): void {
         const group = this.painter.createNodeGroup(g, node);
-        const size = this.sizeOf(node);
+        const size = sizeOf(node);
         if (node.children.length > 0) {
             const { cx, cy } = this.painter.drawToggle(group, node, size, this.sideOf(node.id));
             // Invisible but larger, for easier clicking
@@ -2256,7 +2264,7 @@ export class MindMapView extends TextFileView {
         rect.classList.toggle("is-selected", this.selectedNodeIds.has(node.id));
         this.nodeElements.set(node.id, { group, rect, titleHeight: this.painter.titleHeight(node) });
 
-        if (!node.collapsed) for (const child of node.children) this.drawNodes(g, child);
+        if (!node.collapsed) for (const child of node.children) this.drawNodes(g, child, sizeOf);
     }
 
     /** Makes the icon before the title open and close the text. Nodes without a text show it only on hover. */

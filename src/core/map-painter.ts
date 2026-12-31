@@ -37,7 +37,8 @@ export class MapPainter {
 
     isTruncated(text: string): boolean {
         const { maxNodeLength } = this.getSettings();
-        return text.length > maxNodeLength && Array.from(text).length > maxNodeLength && !hasMath(text);
+        if (text.length <= maxNodeLength || this.math.get(text) || hasMath(text)) return false;
+        return Array.from(text).length > maxNodeLength;
     }
 
     private visibleText(nodeText: string): string {
@@ -166,7 +167,9 @@ export class MapPainter {
             });
             const box = label.ownerDocument.createElement("div");
             box.className = "mindmap-math-box";
-            box.append(title.el.cloneNode(true));
+            // Reuse the measured line across redraws. Duplicates and drag ghosts need their own copy.
+            const alreadyDrawn = group.ownerSVGElement?.contains(title.el);
+            box.append(alreadyDrawn ? title.el.cloneNode(true) : title.el);
             label.append(box);
         } else {
             const label = group.createSvg("text", {

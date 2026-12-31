@@ -530,15 +530,22 @@ function mapBounds(root, sizeOf) {
 // src/core/math-titles.ts
 var import_obsidian = require("obsidian");
 function* formulasIn(text) {
-  const token = /\\.|\$\$((?:\\.|[^$\\])+?)\$\$|\$(?!\s)((?:\\.|[^$\\])+?)\$/g;
+  const token = /\\.|\$\$((?:\\.|[^$\\])+?)\$\$|\${2,}|\$(?!\s)((?:\\.|[^$\\])+?)\$/g;
   let match;
   while (match = token.exec(text)) {
-    if (match[1]) {
+    const [, display, inline] = match;
+    if (display) {
       yield match;
-    } else if (match[2]) {
-      if (/\s$/.test(match[2]) || /\d/.test(text.charAt(token.lastIndex))) token.lastIndex--;
-      else yield match;
+      continue;
     }
+    if (!inline) continue;
+    const next = text.charAt(token.lastIndex);
+    if (/\s$/.test(inline) || /\d/.test(next)) {
+      token.lastIndex--;
+      continue;
+    }
+    if (next === "$" && !/\S/.test(text.charAt(token.lastIndex + 1))) continue;
+    yield match;
   }
 }
 function hasMath(text) {
@@ -642,6 +649,7 @@ var MathTitles = class {
         this.titles.set(texts[i], { el, width: Math.ceil(rect.width), height: Math.ceil(rect.height) });
       });
     } finally {
+      probe.replaceChildren();
       probe.remove();
     }
   }
@@ -673,7 +681,8 @@ var MapPainter = class {
   }
   isTruncated(text) {
     const { maxNodeLength } = this.getSettings();
-    return text.length > maxNodeLength && Array.from(text).length > maxNodeLength && !hasMath(text);
+    if (text.length <= maxNodeLength || this.math.get(text) || hasMath(text)) return false;
+    return Array.from(text).length > maxNodeLength;
   }
   visibleText(nodeText) {
     const text = linkDisplayText(nodeText);
@@ -770,6 +779,7 @@ var MapPainter = class {
     return { cx, cy };
   }
   drawNodeBox(group, node, { width, height }) {
+    var _a;
     const radius = this.getSettings().nodeStyle === "rect" ? 4 : 20;
     const rect = group.createSvg("rect", {
       cls: "mindmap-node-rect",
@@ -785,7 +795,8 @@ var MapPainter = class {
       });
       const box = label.ownerDocument.createElement("div");
       box.className = "mindmap-math-box";
-      box.append(title.el.cloneNode(true));
+      const alreadyDrawn = (_a = group.ownerSVGElement) == null ? void 0 : _a.contains(title.el);
+      box.append(alreadyDrawn ? title.el.cloneNode(true) : title.el);
       label.append(box);
     } else {
       const label = group.createSvg("text", {
@@ -2367,7 +2378,10 @@ var MindMapView = class _MindMapView extends import_obsidian10.TextFileView {
     const draftText = draft == null ? void 0 : draft.input.value;
     const draftIsNew = Boolean(draft == null ? void 0 : draft.created);
     this.closeEditor();
-    if (clear) this.closeTexts();
+    if (clear) {
+      this.closeTexts();
+      this.painter.math.reset();
+    }
     this.loadedData = data;
     this.isModified = false;
     this.hasUnsavedChanges = false;
@@ -2383,8 +2397,7 @@ var MindMapView = class _MindMapView extends import_obsidian10.TextFileView {
     } else {
       this.dropMissingSelection();
     }
-    this.render();
-    if (clear) this.frameMap();
+    this.render(clear);
     const draftNode = draft && !draftIsNew ? findNodeById(this.root, draft.nodeId) : null;
     if (draftNode && draftText !== void 0) {
       this.openEditor(draftNode, null);
@@ -4088,12 +4101,11 @@ var MindMapView = class _MindMapView extends import_obsidian10.TextFileView {
     this.updateTransform();
   }
   /** Places a map that was just opened: without empty space where it has no nodes. */
-  frameMap() {
+  frameMap(sizeOf = (node) => this.sizeOf(node)) {
     var _a;
     const { clientWidth: paneWidth = 0, clientHeight: paneHeight = 0 } = (_a = this.svgContainerEl) != null ? _a : {};
     this.needsFraming = paneWidth === 0 || paneHeight === 0;
     if (this.needsFraming || this.isUnreadable) return;
-    const sizeOf = (node) => this.sizeOf(node);
     const root = nodeBounds(this.root, sizeOf);
     const map = mapBounds(this.root, sizeOf);
     const middle = (start, end) => (start + end) / 2;
@@ -4127,7 +4139,7 @@ var MindMapView = class _MindMapView extends import_obsidian10.TextFileView {
     this.updateTransform();
   }
   // ---------------------------------------------------------------- drawing
-  render() {
+  render(opening = false) {
     var _a, _b;
     const g = this.g;
     if (!g) return;
@@ -4142,35 +4154,39 @@ var MindMapView = class _MindMapView extends import_obsidian10.TextFileView {
       this.closeTexts();
       return;
     }
+    if (!this.scrivenings) this.syncCards();
+    const sizes = /* @__PURE__ */ new Map();
+    const sizeOf = (node) => {
+      let size = sizes.get(node);
+      if (!size) sizes.set(node, size = this.sizeOf(node));
+      return size;
+    };
+    this.branchSides = layoutTree(this.root, this.isRadial, sizeOf);
+    if (this.scrivenings) {
+      this.scrivenings.update(this.root, this.isRadial);
+      this.scrivenings.showSelection(this.selectedNodeIds);
+    } else {
+      this.updateMemosButton();
+      this.painter.drawConnections(g, this.root, this.branchSides, sizeOf);
+      this.drawNodes(g, this.root, sizeOf);
+      this.placeCards();
+      if (opening) this.frameMap(sizeOf);
+      else this.updateTransform();
+    }
+    const { panX, panY, zoom, selectedNodeId } = this;
     this.painter.math.prepare(this.root, g.ownerDocument, !!this.scrivenings, () => {
       if (this.cancelPointerAction) {
         this.mathRedrawPending = true;
         return;
       }
-      this.render();
-      if (!this.scrivenings) this.ensureNodeInView(this.selectedNodeId);
+      const untouched = panX === this.panX && panY === this.panY && zoom === this.zoom && selectedNodeId === this.selectedNodeId;
+      this.render(opening && untouched);
+      if (!opening && untouched && !this.scrivenings) this.ensureNodeInView(selectedNodeId);
     });
-    if (!this.scrivenings) this.syncCards();
-    const sizes = /* @__PURE__ */ new Map();
-    this.branchSides = layoutTree(this.root, this.isRadial, (node) => {
-      let size = sizes.get(node);
-      if (!size) sizes.set(node, size = this.sizeOf(node));
-      return size;
-    });
-    if (this.scrivenings) {
-      this.scrivenings.update(this.root, this.isRadial);
-      this.scrivenings.showSelection(this.selectedNodeIds);
-      return;
-    }
-    this.updateMemosButton();
-    this.painter.drawConnections(g, this.root, this.branchSides, (node) => this.sizeOf(node));
-    this.drawNodes(g, this.root);
-    this.placeCards();
-    this.updateTransform();
   }
-  drawNodes(g, node) {
+  drawNodes(g, node, sizeOf) {
     const group = this.painter.createNodeGroup(g, node);
-    const size = this.sizeOf(node);
+    const size = sizeOf(node);
     if (node.children.length > 0) {
       const { cx, cy } = this.painter.drawToggle(group, node, size, this.sideOf(node.id));
       group.createSvg("circle", {
@@ -4183,7 +4199,7 @@ var MindMapView = class _MindMapView extends import_obsidian10.TextFileView {
     if (node.expanded && parseWikiLink(node.text)) this.drawOpenButton(group, node, size.width);
     rect.classList.toggle("is-selected", this.selectedNodeIds.has(node.id));
     this.nodeElements.set(node.id, { group, rect, titleHeight: this.painter.titleHeight(node) });
-    if (!node.collapsed) for (const child of node.children) this.drawNodes(g, child);
+    if (!node.collapsed) for (const child of node.children) this.drawNodes(g, child, sizeOf);
   }
   /** Makes the icon before the title open and close the text. Nodes without a text show it only on hover. */
   drawMemoButton(group, node, width) {

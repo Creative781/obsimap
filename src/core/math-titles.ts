@@ -4,16 +4,25 @@ import { linkDisplayText } from "./links";
 
 // Consume escaped characters in pairs so that \$ is literal and \\$ can start math.
 function* formulasIn(text: string): IterableIterator<RegExpExecArray> {
-    const token = /\\.|\$\$((?:\\.|[^$\\])+?)\$\$|\$(?!\s)((?:\\.|[^$\\])+?)\$/g;
+    // Consume unmatched double delimiters together so the second $ cannot open inline math.
+    const token = /\\.|\$\$((?:\\.|[^$\\])+?)\$\$|\${2,}|\$(?!\s)((?:\\.|[^$\\])+?)\$/g;
     let match: RegExpExecArray | null;
     while ((match = token.exec(text))) {
-        if (match[1]) {
+        const [, display, inline] = match;
+        if (display) {
             yield match;
-        } else if (match[2]) {
-            // The second dollar in "$5 and $X$" can open a formula. Keep ranges like "$5–$10" literal.
-            if (/\s$/.test(match[2]) || /\d/.test(text.charAt(token.lastIndex))) token.lastIndex--;
-            else yield match;
+            continue;
         }
+        if (!inline) continue;
+        // A price can precede another price or a formula, as in "$5 and $X$".
+        const next = text.charAt(token.lastIndex);
+        if (/\s$/.test(inline) || /\d/.test(next)) {
+            token.lastIndex--;
+            continue;
+        }
+        // Allow adjacent formulas ($x$$y$), but leave a dangling closing pair ($x$$) literal.
+        if (next === "$" && !/\S/.test(text.charAt(token.lastIndex + 1))) continue;
+        yield match;
     }
 }
 
@@ -133,6 +142,8 @@ export class MathTitles {
                 this.titles.set(texts[i], { el, width: Math.ceil(rect.width), height: Math.ceil(rect.height) });
             });
         } finally {
+            // A cached line must not retain the other titles in its measurement batch.
+            probe.replaceChildren();
             probe.remove();
         }
     }
